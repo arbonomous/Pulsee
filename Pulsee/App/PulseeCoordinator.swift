@@ -10,6 +10,7 @@ public final class PulseeCoordinator: ObservableObject {
     public let hardwareProfiler: HardwareProfiler
     public let permissionManager: PermissionManager
     public let modelManager: ModelManager
+    public let updateManager: UpdateManager
 
     private var database: DatabaseManager?
     private let whisperEngine = WhisperEngine()
@@ -69,10 +70,12 @@ public final class PulseeCoordinator: ObservableObject {
         let profiler = HardwareProfiler()
         let permissions = PermissionManager()
         let models = ModelManager(hardwareProfiler: profiler)
+        let updater = UpdateManager()
 
         self.hardwareProfiler = profiler
         self.permissionManager = permissions
         self.modelManager = models
+        self.updateManager = updater
 
         configureDiagnostics()
         observeHardwareChanges()
@@ -89,6 +92,33 @@ public final class PulseeCoordinator: ObservableObject {
             }
         } catch {
             statusBannerMessage = "Database error: \(error.localizedDescription)"
+        }
+
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await self?.updateManager.checkForUpdates(silent: true)
+        }
+    }
+
+    // MARK: - App Updates
+
+    public func checkForAppUpdates() {
+        Task {
+            await updateManager.checkForUpdates(silent: false)
+            if case .upToDate(let commit, _) = updateManager.state {
+                statusBannerMessage = "Pulsee is up to date (\(commit))."
+            }
+        }
+    }
+
+    public func installAppUpdate() {
+        Task {
+            if isCapturing {
+                stopCapture()
+            }
+            await updateManager.installUpdate { [weak self] in
+                self?.shutdown()
+            }
         }
     }
 

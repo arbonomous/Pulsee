@@ -23,8 +23,13 @@ struct SettingsView: View {
                 .tabItem {
                     Label("Privacy & Exclusions", systemImage: "hand.raised")
                 }
+
+            UpdatesSettingsTab()
+                .tabItem {
+                    Label("Updates", systemImage: "arrow.triangle.2.circlepath")
+                }
         }
-        .frame(width: 680, height: 500)
+        .frame(width: 680, height: 520)
         .padding(12)
     }
 }
@@ -532,6 +537,142 @@ private struct PrivacySettingsTab: View {
                 coordinator.clearAllLocalData()
             }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+}
+
+// MARK: - Updates Tab
+
+private struct UpdatesSettingsTab: View {
+    @EnvironmentObject private var coordinator: PulseeCoordinator
+    @EnvironmentObject private var updateManager: UpdateManager
+
+    var body: some View {
+        Form {
+            Section("Installed Version") {
+                LabeledContent("Version", value: "v\(updateManager.installedVersionString)")
+                LabeledContent("Build Commit", value: updateManager.installedShortCommit)
+                LabeledContent("Status", value: statusDescription)
+            }
+
+            Section("Local Source Repository") {
+                HStack(spacing: 8) {
+                    Text(updateManager.repoPath ?? "Not configured")
+                        .font(.caption.monospaced())
+                        .foregroundColor(updateManager.repoPath == nil ? .orange : .secondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                    Spacer()
+                    Button("Choose Folder…") {
+                        updateManager.chooseRepoFolder()
+                    }
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        coordinator.checkForAppUpdates()
+                    } label: {
+                        if case .checking = updateManager.state {
+                            HStack(spacing: 6) {
+                                ProgressView().scaleEffect(0.6)
+                                Text("Checking…")
+                            }
+                        } else {
+                            Label("Check for Updates", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .disabled(updateManager.state.isBusy)
+
+                    Button {
+                        coordinator.installAppUpdate()
+                    } label: {
+                        if case .updating = updateManager.state {
+                            HStack(spacing: 6) {
+                                ProgressView().scaleEffect(0.6)
+                                Text("Updating…")
+                            }
+                        } else if case .updateAvailable = updateManager.state {
+                            Label("Update & Relaunch", systemImage: "arrow.down.circle.fill")
+                        } else {
+                            Label("Rebuild & Relaunch", systemImage: "hammer")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(updateManager.repoPath == nil || updateManager.state.isBusy)
+                }
+
+                Text("Updates pull fast-forward changes from origin/main, rebuild and ad-hoc sign Pulsee.app in a staging bundle, then swap and relaunch automatically. After updating, macOS may require toggling Accessibility / Screen Recording off and back on if permissions reset.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+
+            if case .updateAvailable(let info) = updateManager.state, !info.commits.isEmpty {
+                Section("Available Changes (\(info.commitsBehind))") {
+                    ForEach(info.commits) { commit in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(commit.shortHash)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.accentColor)
+                            Text(commit.subject)
+                                .font(.caption)
+                                .lineLimit(2)
+                            Spacer()
+                            if !commit.relativeDate.isEmpty {
+                                Text(commit.relativeDate)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !updateManager.buildLogLines.isEmpty {
+                Section("Update Log") {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(updateManager.buildLogLines.enumerated()), id: \.offset) { idx, line in
+                                    Text(line)
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.secondary)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .id(idx)
+                                }
+                            }
+                            .padding(6)
+                        }
+                        .frame(height: 110)
+                        .background(Color(NSColor.textBackgroundColor))
+                        .cornerRadius(6)
+                        .onChange(of: updateManager.buildLogLines.count) { count in
+                            if count > 0 {
+                                proxy.scrollTo(count - 1, anchor: .bottom)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var statusDescription: String {
+        switch updateManager.state {
+        case .idle:
+            return "Ready"
+        case .checking:
+            return "Checking GitHub…"
+        case .upToDate(let commit, _):
+            return "Up to date (\(commit))"
+        case .updateAvailable(let info):
+            return "\(info.commitsBehind) new commit(s) available (\(info.latestShortCommit))"
+        case .updating(let stage):
+            return stage
+        case .failed(let message):
+            return "Error: \(message)"
         }
     }
 }

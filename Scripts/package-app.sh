@@ -7,7 +7,32 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="${ROOT_DIR}/build/Pulsee.app"
-CONTENTS_DIR="${APP_DIR}/Contents"
+STAGING_ONLY=false
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --staging-only)
+            STAGING_ONLY=true
+            shift
+            ;;
+        --output)
+            if [[ $# -lt 2 ]]; then
+                echo "error: --output requires a path argument" >&2
+                exit 1
+            fi
+            APP_DIR="$2"
+            shift 2
+            ;;
+        *)
+            echo "error: unknown argument '$1'" >&2
+            echo "usage: $0 [--staging-only] [--output <path/to/Pulsee.app>]" >&2
+            exit 1
+            ;;
+    esac
+done
+
+STAGING_DIR="${APP_DIR}.staging"
+CONTENTS_DIR="${STAGING_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 FRAMEWORKS_DIR="${CONTENTS_DIR}/Frameworks"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
@@ -28,13 +53,29 @@ if [[ ! -f "${BINARY}" ]]; then
     exit 1
 fi
 
-echo "==> Assembling ${APP_DIR}..."
-rm -rf "${APP_DIR}"
+echo "==> Assembling ${STAGING_DIR}..."
+mkdir -p "$(dirname "${STAGING_DIR}")"
+rm -rf "${STAGING_DIR}"
 mkdir -p "${MACOS_DIR}" "${FRAMEWORKS_DIR}" "${RESOURCES_DIR}"
 
 cp "${BINARY}" "${MACOS_DIR}/Pulsee"
 chmod +x "${MACOS_DIR}/Pulsee"
 cp "${INFO_PLIST}" "${CONTENTS_DIR}/Info.plist"
+
+# Stamp Git commit and local source path before signing so the code signature seals Info.plist.
+if command -v plutil >/dev/null 2>&1; then
+    plutil -replace PulseeSourceRepoPath -string "${ROOT_DIR}" "${CONTENTS_DIR}/Info.plist"
+    if git -C "${ROOT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        GIT_COMMIT="$(git -C "${ROOT_DIR}" rev-parse HEAD 2>/dev/null || true)"
+        GIT_SHORT_COMMIT="$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || true)"
+        if [[ -n "${GIT_COMMIT}" ]]; then
+            plutil -replace PulseeGitCommit -string "${GIT_COMMIT}" "${CONTENTS_DIR}/Info.plist"
+        fi
+        if [[ -n "${GIT_SHORT_COMMIT}" ]]; then
+            plutil -replace PulseeGitShortCommit -string "${GIT_SHORT_COMMIT}" "${CONTENTS_DIR}/Info.plist"
+        fi
+    fi
+fi
 
 # Copy embedded whisper.framework and llama.framework slices for macOS.
 copy_framework() {
@@ -79,16 +120,22 @@ if ! otool -l "${MACOS_DIR}/Pulsee" | grep -q "@executable_path/../Frameworks"; 
     install_name_tool -add_rpath "@executable_path/../Frameworks" "${MACOS_DIR}/Pulsee"
 fi
 
-echo "==> Signing ${APP_DIR} with identity '${SIGN_IDENTITY}'..."
+echo "==> Signing ${STAGING_DIR} with identity '${SIGN_IDENTITY}'..."
 if [[ -d "${FRAMEWORKS_DIR}/whisper.framework" ]]; then
     codesign --force --sign "${SIGN_IDENTITY}" "${FRAMEWORKS_DIR}/whisper.framework"
 fi
 if [[ -d "${FRAMEWORKS_DIR}/llama.framework" ]]; then
     codesign --force --sign "${SIGN_IDENTITY}" "${FRAMEWORKS_DIR}/llama.framework"
 fi
-codesign --force --deep --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "${APP_DIR}"
+codesign --force --deep --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "${STAGING_DIR}"
 
 echo "==> Verifying signature..."
-codesign --verify --deep --strict --verbose=2 "${APP_DIR}"
+codesign --verify --deep --strict --verbose=2 "${STAGING_DIR}"
 
-echo "==> Done: ${APP_DIR}"
+if [[ "${STAGING_ONLY}" == "true" ]]; then
+    echo "==> Staged build ready: ${STAGING_DIR}"
+else
+    rm -rf "${APP_DIR}"
+    mv "${STAGING_DIR}" "${APP_DIR}"
+    echo "==> Done: ${APP_DIR}"
+fi

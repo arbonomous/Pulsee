@@ -389,4 +389,54 @@ final class PulseeTests: XCTestCase {
         XCTAssertEqual(rollup.activityCards[1].primaryApp, "Xcode")
         XCTAssertEqual(rollup.activityCards[1].category, .coding)
     }
+
+    func testUpdateManagerHelpers() throws {
+        // Git log parser
+        let sampleLog = [
+            "abc1234\u{1F}Fix screen awareness\u{1F}2 minutes ago",
+            "",
+            "malformed line without separator",
+            "def5678\u{1F}Add in-app updater\u{1F}1 hour ago"
+        ].joined(separator: "\n")
+        let commits = UpdateManager.parseGitLogLines(sampleLog)
+        XCTAssertEqual(commits.count, 2)
+        XCTAssertEqual(commits[0].shortHash, "abc1234")
+        XCTAssertEqual(commits[0].subject, "Fix screen awareness")
+        XCTAssertEqual(commits[0].relativeDate, "2 minutes ago")
+        XCTAssertEqual(commits[1].shortHash, "def5678")
+
+        // Commit comparison
+        let fullSHA = "abc1234567890def1234567890def1234567890d"
+        XCTAssertFalse(UpdateManager.isUpdateAvailable(installedCommit: fullSHA, remoteCommit: fullSHA))
+        XCTAssertFalse(UpdateManager.isUpdateAvailable(installedCommit: "abc1234", remoteCommit: fullSHA))
+        XCTAssertTrue(UpdateManager.isUpdateAvailable(installedCommit: "1111111", remoteCommit: fullSHA))
+        XCTAssertTrue(UpdateManager.isUpdateAvailable(installedCommit: nil, remoteCommit: fullSHA))
+
+        // Repo directory validation
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("pulsee-update-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        XCTAssertFalse(UpdateManager.validateRepoDirectory(tempDir))
+
+        try fm.createDirectory(at: tempDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: tempDir.appendingPathComponent("Scripts"), withIntermediateDirectories: true)
+        fm.createFile(atPath: tempDir.appendingPathComponent("Package.swift").path, contents: Data())
+        fm.createFile(atPath: tempDir.appendingPathComponent("Scripts/package-app.sh").path, contents: Data())
+        XCTAssertTrue(UpdateManager.validateRepoDirectory(tempDir))
+
+        // Relaunch script quoting & commands
+        let script = UpdateManager.buildRelaunchScript(
+            oldPID: 4242,
+            stagingAppPath: "/Users/O'Brien/My Apps/Pulsee.app.staging",
+            targetAppPath: "/Users/O'Brien/My Apps/Pulsee.app",
+            scriptPath: "/tmp/relaunch 'test'.sh"
+        )
+        XCTAssertTrue(script.contains("'/Users/O'\\''Brien/My Apps/Pulsee.app.staging'"))
+        XCTAssertTrue(script.contains("'/Users/O'\\''Brien/My Apps/Pulsee.app'"))
+        XCTAssertTrue(script.contains("rm -rf"))
+        XCTAssertTrue(script.contains("mv "))
+        XCTAssertTrue(script.contains("ditto "))
+        XCTAssertTrue(script.contains("open "))
+    }
 }

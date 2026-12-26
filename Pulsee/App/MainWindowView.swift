@@ -6,10 +6,27 @@ struct MainWindowView: View {
     @EnvironmentObject private var hardwareProfiler: HardwareProfiler
     @EnvironmentObject private var permissionManager: PermissionManager
     @EnvironmentObject private var modelManager: ModelManager
+    @EnvironmentObject private var updateManager: UpdateManager
+    @State private var dismissedUpdateCommit: String?
 
     var body: some View {
         VStack(spacing: 0) {
             // Top Status & Onboarding Banners
+            if case .updating(let stage) = updateManager.state {
+                UpdateProgressBannerView(stage: stage)
+            } else if case .updateAvailable(let info) = updateManager.state,
+                      dismissedUpdateCommit != info.latestFullCommit {
+                UpdateAvailableBannerView(
+                    info: info,
+                    onInstall: { coordinator.installAppUpdate() },
+                    onDismiss: { dismissedUpdateCommit = info.latestFullCommit }
+                )
+            } else if case .failed(let msg) = updateManager.state {
+                StatusMessageBanner(message: "Update: \(msg)") {
+                    updateManager.clearError()
+                }
+            }
+
             if !modelManager.areSelectedModelsReady {
                 OnboardingBannerView()
             }
@@ -36,6 +53,8 @@ struct MainWindowView: View {
                 .frame(maxWidth: 420)
 
                 Spacer()
+
+                updateHeaderButton
 
                 Button {
                     coordinator.toggleCapture()
@@ -99,9 +118,129 @@ struct MainWindowView: View {
             }
         }
     }
+
+    @ViewBuilder
+    private var updateHeaderButton: some View {
+        switch updateManager.state {
+        case .updateAvailable(let info):
+            Button {
+                coordinator.installAppUpdate()
+            } label: {
+                Label("Update (\(info.commitsBehind))", systemImage: "arrow.down.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .help("Pull latest changes, rebuild Pulsee, and relaunch")
+
+        case .checking:
+            Button {} label: {
+                HStack(spacing: 6) {
+                    ProgressView().scaleEffect(0.55)
+                    Text("Checking…")
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(true)
+
+        case .updating:
+            Button {} label: {
+                HStack(spacing: 6) {
+                    ProgressView().scaleEffect(0.55)
+                    Text("Updating…")
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(true)
+
+        default:
+            Button {
+                coordinator.checkForAppUpdates()
+            } label: {
+                Label("Update", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(.bordered)
+            .help("Check GitHub for the latest Pulsee build and update in place")
+        }
+    }
 }
 
 // MARK: - Banners
+
+private struct UpdateProgressBannerView: View {
+    let stage: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView().scaleEffect(0.65)
+            Text(stage)
+                .font(.caption.weight(.medium))
+            Spacer()
+            OpenSettingsButton {
+                Text("View Log")
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.12))
+    }
+}
+
+private struct UpdateAvailableBannerView: View {
+    let info: UpdateInfo
+    let onInstall: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.title3)
+                .foregroundColor(.green)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Update available (\(info.commitsBehind) new commit\(info.commitsBehind == 1 ? "" : "s"))")
+                    .font(.subheadline.weight(.semibold))
+                if let latest = info.commits.first {
+                    Text("\(latest.shortHash) · \(latest.subject)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("\(info.currentShortCommit) → \(info.latestShortCommit)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Spacer()
+
+            if info.canInstallLocally {
+                Button("Update & Relaunch") {
+                    onInstall()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.small)
+            } else {
+                OpenSettingsButton {
+                    Text("Open Settings")
+                }
+                .controlSize(.small)
+            }
+
+            Button {
+                onDismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.green.opacity(0.12))
+    }
+}
 
 private struct OnboardingBannerView: View {
     @EnvironmentObject private var hardwareProfiler: HardwareProfiler

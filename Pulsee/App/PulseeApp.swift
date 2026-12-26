@@ -30,6 +30,7 @@ struct PulseeApp: App {
                 .environmentObject(coordinator.hardwareProfiler)
                 .environmentObject(coordinator.permissionManager)
                 .environmentObject(coordinator.modelManager)
+                .environmentObject(coordinator.updateManager)
                 .frame(minWidth: 880, minHeight: 560)
                 .onAppear {
                     appDelegate.coordinator = coordinator
@@ -50,6 +51,7 @@ struct PulseeApp: App {
                 .environmentObject(coordinator.hardwareProfiler)
                 .environmentObject(coordinator.permissionManager)
                 .environmentObject(coordinator.modelManager)
+                .environmentObject(coordinator.updateManager)
         }
 
         MenuBarExtra {
@@ -58,6 +60,7 @@ struct PulseeApp: App {
                 .environmentObject(coordinator.hardwareProfiler)
                 .environmentObject(coordinator.permissionManager)
                 .environmentObject(coordinator.modelManager)
+                .environmentObject(coordinator.updateManager)
         } label: {
             Image(systemName: coordinator.isCapturing ? "waveform.circle.fill" : "waveform.circle")
                 .symbolRenderingMode(.hierarchical)
@@ -96,6 +99,7 @@ struct OpenSettingsButton<Label: View>: View {
 struct MenuBarPopoverView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
     @EnvironmentObject private var hardwareProfiler: HardwareProfiler
+    @EnvironmentObject private var updateManager: UpdateManager
     @Environment(\.openWindow) private var openWindow
 
     @State private var scratchpadDraft = ""
@@ -228,6 +232,8 @@ struct MenuBarPopoverView: View {
                 }
                 .disabled(coordinator.isRunningRollup)
 
+                updateMenuRow
+
                 OpenSettingsButton {
                     HStack(spacing: 8) {
                         Image(systemName: "gearshape")
@@ -251,6 +257,33 @@ struct MenuBarPopoverView: View {
         }
         .padding(14)
         .frame(width: 310)
+    }
+
+    @ViewBuilder
+    private var updateMenuRow: some View {
+        switch updateManager.state {
+        case .updateAvailable(let info):
+            MenuActionRow(
+                title: "Install Update (\(info.commitsBehind) new)",
+                systemImage: "arrow.down.circle.fill"
+            ) {
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+                coordinator.installAppUpdate()
+            }
+        case .updating(let stage):
+            MenuActionRow(title: stage, systemImage: "arrow.triangle.2.circlepath") {}
+                .disabled(true)
+        case .checking:
+            MenuActionRow(title: "Checking for Updates…", systemImage: "arrow.triangle.2.circlepath") {}
+                .disabled(true)
+        default:
+            MenuActionRow(title: "Check for Updates", systemImage: "arrow.triangle.2.circlepath") {
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+                coordinator.checkForAppUpdates()
+            }
+        }
     }
 
     private func submitScratchpad() {
