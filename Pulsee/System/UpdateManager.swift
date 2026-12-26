@@ -67,7 +67,7 @@ public final class UpdateManager: ObservableObject {
     }
 
     private static let githubCommitAPIURL = URL(string: "https://api.github.com/repos/arbonomous/Pulsee/commits/main")!
-    private static let enrichedPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    nonisolated private static let enrichedPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     private static let maxLogLines = 120
 
     @Published public private(set) var state: UpdateState = .idle
