@@ -530,6 +530,12 @@ public final class UpdateManager: ObservableObject {
             rm -rf "${STAGING_APP}"
         fi
 
+        touch "${TARGET_APP}"
+        LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        if [[ -x "${LSREGISTER}" ]]; then
+            "${LSREGISTER}" -f "${TARGET_APP}" >/dev/null 2>&1 || true
+        fi
+
         open "${TARGET_APP}"
         rm -f "${SCRIPT_PATH}"
         """

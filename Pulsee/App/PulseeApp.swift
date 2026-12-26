@@ -4,6 +4,23 @@ import SwiftUI
 final class PulseeAppDelegate: NSObject, NSApplicationDelegate {
     weak var coordinator: PulseeCoordinator?
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                Self.applyBundledDockIcon()
+            }
+        }
+    }
+
+    @MainActor
+    static func applyBundledDockIcon() {
+        let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "png")
+            ?? Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        if let iconURL, let image = NSImage(contentsOf: iconURL) {
+            NSApplication.shared.applicationIconImage = image
+        }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         // Keep Pulsee alive in the menu bar when the main window is closed.
         false
@@ -34,6 +51,7 @@ struct PulseeApp: App {
                 .frame(minWidth: 920, minHeight: 580)
                 .onAppear {
                     appDelegate.coordinator = coordinator
+                    PulseeAppDelegate.applyBundledDockIcon()
                 }
         }
         .defaultSize(width: 1120, height: 720)

@@ -135,12 +135,14 @@ cp "${BINARY}" "${MACOS_DIR}/Pulsee"
 chmod +x "${MACOS_DIR}/Pulsee"
 cp "${INFO_PLIST}" "${CONTENTS_DIR}/Info.plist"
 
-# Stamp Git commit and local source path before signing so the code signature seals Info.plist.
+# Stamp Git commit, build number, and local source path before signing so the code signature seals Info.plist.
 if command -v plutil >/dev/null 2>&1; then
     plutil -replace PulseeSourceRepoPath -string "${ROOT_DIR}" "${CONTENTS_DIR}/Info.plist"
+    BUILD_NUMBER=""
     if git -C "${ROOT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         GIT_COMMIT="$(git -C "${ROOT_DIR}" rev-parse HEAD 2>/dev/null || true)"
         GIT_SHORT_COMMIT="$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || true)"
+        BUILD_NUMBER="$(git -C "${ROOT_DIR}" rev-list --count HEAD 2>/dev/null || true)"
         if [[ -n "${GIT_COMMIT}" ]]; then
             plutil -replace PulseeGitCommit -string "${GIT_COMMIT}" "${CONTENTS_DIR}/Info.plist"
         fi
@@ -148,9 +150,13 @@ if command -v plutil >/dev/null 2>&1; then
             plutil -replace PulseeGitShortCommit -string "${GIT_SHORT_COMMIT}" "${CONTENTS_DIR}/Info.plist"
         fi
     fi
+    if [[ -z "${BUILD_NUMBER}" ]]; then
+        BUILD_NUMBER="$(date +%s)"
+    fi
+    plutil -replace CFBundleVersion -string "${BUILD_NUMBER}" "${CONTENTS_DIR}/Info.plist"
 fi
 
-# Bundle official macOS AppIcon.icns (and AppIcon.png for in-app brand rendering).
+# Bundle official macOS AppIcon.icns (and AppIcon.png for in-app/runtime brand rendering).
 if command -v iconutil >/dev/null 2>&1 && [[ -d "${ROOT_DIR}/Pulsee/Resources/AppIcon.iconset" ]]; then
     echo "==> Compiling AppIcon.icns via iconutil..."
     iconutil -c icns "${ROOT_DIR}/Pulsee/Resources/AppIcon.iconset" -o "${RESOURCES_DIR}/AppIcon.icns"
@@ -160,6 +166,22 @@ elif [[ -f "${ROOT_DIR}/Pulsee/Resources/AppIcon.icns" ]]; then
 fi
 if [[ -f "${ROOT_DIR}/Pulsee/Resources/AppIcon.png" ]]; then
     cp "${ROOT_DIR}/Pulsee/Resources/AppIcon.png" "${RESOURCES_DIR}/AppIcon.png"
+fi
+
+# Compile Assets.car when actool is available; otherwise drop CFBundleIconName so AppIcon.icns is used cleanly.
+if command -v xcrun >/dev/null 2>&1 && [[ -d "${ROOT_DIR}/Pulsee/Resources/Assets.xcassets" ]]; then
+    ACTOOL_PLIST="$(mktemp)"
+    echo "==> Compiling Assets.car via actool..."
+    xcrun actool "${ROOT_DIR}/Pulsee/Resources/Assets.xcassets" \
+        --compile "${RESOURCES_DIR}" \
+        --platform macosx \
+        --minimum-deployment-target 13.0 \
+        --app-icon AppIcon \
+        --output-partial-info-plist "${ACTOOL_PLIST}" >/dev/null 2>&1 || true
+    rm -f "${ACTOOL_PLIST}"
+fi
+if [[ ! -f "${RESOURCES_DIR}/Assets.car" ]] && command -v plutil >/dev/null 2>&1; then
+    plutil -remove CFBundleIconName "${CONTENTS_DIR}/Info.plist" >/dev/null 2>&1 || true
 fi
 
 # Copy embedded whisper.framework and llama.framework slices for macOS.
@@ -220,5 +242,10 @@ if [[ "${STAGING_ONLY}" == "true" ]]; then
 else
     rm -rf "${APP_DIR}"
     mv "${STAGING_DIR}" "${APP_DIR}"
+    touch "${APP_DIR}"
+    LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if [[ -x "${LSREGISTER}" ]]; then
+        "${LSREGISTER}" -f "${APP_DIR}" >/dev/null 2>&1 || true
+    fi
     echo "==> Done: ${APP_DIR}"
 fi

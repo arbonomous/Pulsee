@@ -437,6 +437,8 @@ final class PulseeTests: XCTestCase {
         XCTAssertTrue(script.contains("rm -rf"))
         XCTAssertTrue(script.contains("mv "))
         XCTAssertTrue(script.contains("ditto "))
+        XCTAssertTrue(script.contains("touch "))
+        XCTAssertTrue(script.contains("lsregister"))
         XCTAssertTrue(script.contains("open "))
     }
 
