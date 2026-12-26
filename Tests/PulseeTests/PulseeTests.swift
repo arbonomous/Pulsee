@@ -154,13 +154,13 @@ final class PulseeTests: XCTestCase {
     func testRealTimeAudioRingBufferWrapAndOverflow() {
         let ring = RealTimeAudioRingBuffer(capacity: 1024)
         let first = (0..<600).map { Float($0) }
-        first.withUnsafeBufferPointer { ptr in
+        _ = first.withUnsafeBufferPointer { ptr in
             ring.write(from: ptr.baseAddress!, count: ptr.count)
         }
         XCTAssertEqual(ring.availableFrames, 600)
 
         let second = (600..<1200).map { Float($0) }
-        second.withUnsafeBufferPointer { ptr in
+        _ = second.withUnsafeBufferPointer { ptr in
             ring.write(from: ptr.baseAddress!, count: ptr.count)
         }
         XCTAssertEqual(ring.availableFrames, 1024)
@@ -277,5 +277,116 @@ final class PulseeTests: XCTestCase {
         XCTAssertEqual(result.activityCards.count, 1)
         XCTAssertEqual(result.activityCards[0].category, .coding)
         XCTAssertEqual(result.needToDoTasks.count, 3)
+    }
+
+    func testFetchRecentScreenEventsAndWindowMetadataSource() async throws {
+        let db = try DatabaseManager(inMemory: true)
+        let older = ScreenEvent(
+            id: "scr-old",
+            appBundleId: "com.apple.mail",
+            appName: "Mail",
+            windowTitle: "Inbox",
+            displayId: 1,
+            extractedText: "Active window: Mail — Inbox",
+            extractionSource: .windowMetadata,
+            contentHash: "h1",
+            capturedAt: Date(timeIntervalSince1970: 1_700_000_001)
+        )
+        let newer = ScreenEvent(
+            id: "scr-new",
+            appBundleId: "com.google.Chrome",
+            appName: "Google Chrome",
+            windowTitle: "Gmail - Inbox",
+            displayId: 1,
+            extractedText: "URL: mail.google.com/mail/u/0/\nMeeting follow-up thread",
+            extractionSource: .accessibility,
+            contentHash: "h2",
+            capturedAt: Date(timeIntervalSince1970: 1_700_000_020)
+        )
+        try await db.insertScreenEvent(older)
+        try await db.insertScreenEvent(newer)
+
+        let recent = try await db.fetchRecentScreenEvents(limit: 10)
+        XCTAssertEqual(recent.count, 2)
+        XCTAssertEqual(recent[0].id, "scr-new")
+        XCTAssertEqual(recent[1].id, "scr-old")
+        XCTAssertEqual(recent[1].extractionSource, .windowMetadata)
+
+        let hits = try await db.search(query: "Inbox")
+        XCTAssertGreaterThanOrEqual(hits.count, 2)
+        await db.close()
+    }
+
+    func testTextExtractorURLSanitization() {
+        let sanitized = TextExtractor.sanitizeURLForContext("https://mail.google.com/mail/u/0/?authuser=1#inbox/abc123")
+        XCTAssertEqual(sanitized, "mail.google.com/mail/u/0/")
+
+        let rootOnly = TextExtractor.sanitizeURLForContext("https://example.com/?token=secret")
+        XCTAssertEqual(rootOnly, "example.com")
+
+        let filePath = TextExtractor.sanitizeURLForContext("file:///Users/dev/project/README.md?foo=bar#top")
+        XCTAssertEqual(filePath, "file:///Users/dev/project/README.md")
+    }
+
+    func testScreenMetadataFallbackAndMultiAppEmailRollup() {
+        let missingPermsText = ScreenObserver.buildMetadataFallbackText(
+            appName: "Mail",
+            windowTitle: "Inbox — All Mail",
+            documentURL: nil,
+            accessibilityGranted: false,
+            screenRecordingGranted: false
+        )
+        XCTAssertTrue(missingPermsText.contains("Active window: Mail — Inbox — All Mail"))
+        XCTAssertTrue(missingPermsText.contains("Settings → Permissions"))
+
+        let withPermsText = ScreenObserver.buildMetadataFallbackText(
+            appName: "Google Chrome",
+            windowTitle: "Google Chrome",
+            documentURL: "mail.google.com/mail/u/0/",
+            accessibilityGranted: true,
+            screenRecordingGranted: false
+        )
+        XCTAssertTrue(withPermsText.contains("Active app: Google Chrome"))
+        XCTAssertTrue(withPermsText.contains("URL: mail.google.com/mail/u/0/"))
+        XCTAssertFalse(withPermsText.contains("Settings → Permissions"))
+
+        let events = [
+            ScreenEvent(
+                appBundleId: "com.google.Chrome",
+                appName: "Google Chrome",
+                windowTitle: "Inbox (3) - Gmail",
+                displayId: 1,
+                extractedText: "Unread emails",
+                extractionSource: .accessibility,
+                contentHash: "e1",
+                capturedAt: Date(timeIntervalSince1970: 1_700_000_001)
+            ),
+            ScreenEvent(
+                appBundleId: "com.apple.dt.Xcode",
+                appName: "Xcode",
+                windowTitle: "ScreenObserver.swift",
+                displayId: 1,
+                extractedText: "struct ScreenObservation",
+                extractionSource: .accessibility,
+                contentHash: "e2",
+                capturedAt: Date(timeIntervalSince1970: 1_700_000_010)
+            )
+        ]
+        let voiceNote = [
+            TranscriptChunk(
+                sessionId: "s1",
+                speaker: .me,
+                text: "Checking my emails now.",
+                startedAt: Date(timeIntervalSince1970: 1_700_000_002),
+                endedAt: Date(timeIntervalSince1970: 1_700_000_005)
+            )
+        ]
+
+        let rollup = RollupEngine.heuristicRollup(transcripts: voiceNote, screenEvents: events, scratchpadNotes: [])
+        XCTAssertEqual(rollup.activityCards.count, 2)
+        XCTAssertEqual(rollup.activityCards[0].primaryApp, "Google Chrome")
+        XCTAssertEqual(rollup.activityCards[0].category, .communication)
+        XCTAssertEqual(rollup.activityCards[1].primaryApp, "Xcode")
+        XCTAssertEqual(rollup.activityCards[1].category, .coding)
     }
 }

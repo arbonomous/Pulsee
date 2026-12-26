@@ -33,11 +33,21 @@ public enum CaptureMode: String, Codable, CaseIterable, Sendable, Hashable, Iden
 public enum ExtractionSource: String, Codable, Sendable, Hashable {
     case accessibility = "accessibility"
     case visionOCR = "vision_ocr"
+    case windowMetadata = "window_metadata"
 
     public var displayName: String {
         switch self {
         case .accessibility: return "Accessibility"
         case .visionOCR: return "Vision OCR"
+        case .windowMetadata: return "App Only"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .accessibility: return "accessibility"
+        case .visionOCR: return "text.viewfinder"
+        case .windowMetadata: return "macwindow"
         }
     }
 }

@@ -419,6 +419,9 @@ private struct PermissionsSettingsTab: View {
                 Button("Refresh Permission Status") {
                     permissionManager.refreshAll()
                 }
+                Text("Note: After rebuilding locally via ./Scripts/package-app.sh, ad-hoc signing changes the app's code hash. If macOS ignores a previously granted Accessibility or Screen Recording toggle, turn Pulsee off and back on (or remove with − and re-add) in System Settings → Privacy & Security.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
         }
         .formStyle(.grouped)

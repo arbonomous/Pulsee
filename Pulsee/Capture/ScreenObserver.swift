@@ -103,10 +103,18 @@ private struct ActiveWindowDescriptor: Sendable {
     let bounds: CGRect
 }
 
+public enum ScreenObserverDiagnostic: Sendable, Equatable {
+    case permissionsMissing(accessibilityGranted: Bool, screenRecordingGranted: Bool)
+    case captureFailed(String)
+    case active(accessibilityGranted: Bool, screenRecordingGranted: Bool)
+}
+
 /// Event-driven, multi-display screen context observer.
 /// Tracks app activation, AX focused-window/title changes, and an adaptive periodic timer.
 /// Tries Accessibility text first; falls back to ScreenCaptureKit screenshot + Vision OCR,
-/// discarding every raw `CGImage` immediately in memory.
+/// discarding every raw `CGImage` immediately in memory. If neither yields text (e.g., before
+/// permissions are granted), records lightweight app/window metadata on switches so activity
+/// is never silently dropped.
 public final class ScreenObserver: @unchecked Sendable {
     private let textExtractor = TextExtractor()
     private let workQueue = DispatchQueue(label: "com.pulsee.screen.observer", qos: .utility)
@@ -114,11 +122,14 @@ public final class ScreenObserver: @unchecked Sendable {
     private let stateLock = NSLock()
     private var isRunning = false
     private var isCapturing = false
+    private var pendingReason: TriggerReason?
     private var intervalSeconds: TimeInterval = 7.0
     private var fastOCRMode = false
     private var isPausedForPowerOrDisk = false
     private var exclusionRules: [ExclusionRule] = []
     private var continuation: AsyncStream<ScreenObservation>.Continuation?
+    private var onDiagnostic: (@Sendable (ScreenObserverDiagnostic) -> Void)?
+    private var lastReportedPermissionState: (Bool, Bool)?
 
     private var lastContentHashByWindow: [String: String] = [:]
     private var lastFingerprintByWindow: [String: [UInt8]] = [:]
@@ -135,6 +146,12 @@ public final class ScreenObserver: @unchecked Sendable {
 
     deinit {
         stop()
+    }
+
+    public func setDiagnosticHandler(_ handler: (@Sendable (ScreenObserverDiagnostic) -> Void)?) {
+        stateLock.withLock {
+            self.onDiagnostic = handler
+        }
     }
 
     public func updateConfiguration(
@@ -172,6 +189,8 @@ public final class ScreenObserver: @unchecked Sendable {
         stateLock.withLock {
             self.continuation = cont
             self.isRunning = true
+            self.pendingReason = nil
+            self.lastReportedPermissionState = nil
             self.intervalSeconds = max(3.0, intervalSeconds)
             self.fastOCRMode = fastOCRMode
             self.exclusionRules = exclusionRules
@@ -208,6 +227,8 @@ public final class ScreenObserver: @unchecked Sendable {
     public func stop() {
         let activeCont: AsyncStream<ScreenObservation>.Continuation? = stateLock.withLock {
             isRunning = false
+            pendingReason = nil
+            lastReportedPermissionState = nil
             periodicTimer?.cancel()
             periodicTimer = nil
             let c = continuation
@@ -229,6 +250,30 @@ public final class ScreenObserver: @unchecked Sendable {
         }
 
         activeCont?.finish()
+    }
+
+    public static func buildMetadataFallbackText(
+        appName: String,
+        windowTitle: String,
+        documentURL: String?,
+        accessibilityGranted: Bool,
+        screenRecordingGranted: Bool
+    ) -> String {
+        let header: String
+        if windowTitle.isEmpty || windowTitle == appName {
+            header = "Active app: \(appName)"
+        } else {
+            header = "Active window: \(appName) — \(windowTitle)"
+        }
+
+        var parts = [header]
+        if let documentURL, !documentURL.isEmpty {
+            parts.append("URL: \(documentURL)")
+        }
+        if !accessibilityGranted && !screenRecordingGranted {
+            parts.append("(Full on-screen text unavailable until Accessibility or Screen Recording is granted in Settings → Permissions.)")
+        }
+        return parts.joined(separator: "\n")
     }
 
     private enum TriggerReason {
@@ -286,7 +331,13 @@ public final class ScreenObserver: @unchecked Sendable {
 
     private func triggerCapture(reason: TriggerReason) {
         let canProceed: Bool = stateLock.withLock {
-            guard isRunning, !isCapturing, !isPausedForPowerOrDisk else { return false }
+            guard isRunning, !isPausedForPowerOrDisk else { return false }
+            if isCapturing {
+                if pendingReason == nil || reason == .appOrWindowChange {
+                    pendingReason = reason
+                }
+                return false
+            }
             isCapturing = true
             return true
         }
@@ -294,22 +345,41 @@ public final class ScreenObserver: @unchecked Sendable {
 
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
-            defer {
-                self.stateLock.withLock { self.isCapturing = false }
+            var currentReason = reason
+            while true {
+                await self.performObservationPass(reason: currentReason)
+                let nextReason: TriggerReason? = self.stateLock.withLock {
+                    if let queued = self.pendingReason, self.isRunning, !self.isPausedForPowerOrDisk {
+                        self.pendingReason = nil
+                        return queued
+                    }
+                    self.pendingReason = nil
+                    self.isCapturing = false
+                    return nil
+                }
+                if let nextReason {
+                    currentReason = nextReason
+                } else {
+                    break
+                }
             }
-            await self.performObservationPass(reason: reason)
         }
     }
 
     private func performObservationPass(reason: TriggerReason) async {
-        guard let windowInfo = await Self.resolveActiveWindow() else { return }
+        // Allow macOS a brief moment after app/window activation so titles and AX trees settle.
+        if reason == .appOrWindowChange {
+            try? await Task.sleep(nanoseconds: 180_000_000)
+        }
 
-        let (rules, fastOCR, cont, prevWindowKey) = stateLock.withLock {
-            (exclusionRules, fastOCRMode, continuation, lastWindowKey)
+        let (rules, fastOCR, cont, prevWindowKey, diagHandler) = stateLock.withLock {
+            (exclusionRules, fastOCRMode, continuation, lastWindowKey, onDiagnostic)
         }
         guard let cont else { return }
 
-        // Enforce privacy exclusion list before any AX or OCR extraction.
+        guard let windowInfo = await Self.resolveActiveWindow() else { return }
+
+        // Enforce privacy exclusion list before any AX, OCR, or metadata extraction.
         if ExclusionMatcher.isExcluded(
             bundleID: windowInfo.bundleID,
             appName: windowInfo.appName,
@@ -319,12 +389,35 @@ public final class ScreenObserver: @unchecked Sendable {
             return
         }
 
-        let windowKey = "\(windowInfo.bundleID)|\(windowInfo.windowTitle)"
-        let windowChanged = (windowKey != prevWindowKey) || reason == .appOrWindowChange
+        let axTrusted = AXIsProcessTrusted()
+        let screenGranted = CGPreflightScreenCaptureAccess()
+        let permissionChanged: Bool = stateLock.withLock {
+            if let prev = lastReportedPermissionState, prev.0 == axTrusted && prev.1 == screenGranted {
+                return false
+            }
+            lastReportedPermissionState = (axTrusted, screenGranted)
+            return true
+        }
+        if permissionChanged {
+            if !axTrusted && !screenGranted {
+                diagHandler?(.permissionsMissing(accessibilityGranted: false, screenRecordingGranted: false))
+            } else {
+                diagHandler?(.active(accessibilityGranted: axTrusted, screenRecordingGranted: screenGranted))
+            }
+        }
+
+        var effectiveTitle = windowInfo.windowTitle
+        var documentURL: String?
 
         // Pass 1: Zero-screenshot Accessibility API extraction.
-        if let axResult = await textExtractor.extractViaAccessibility(pid: windowInfo.pid) {
-            let effectiveTitle = axResult.windowTitle?.isEmpty == false ? axResult.windowTitle! : windowInfo.windowTitle
+        if axTrusted {
+            let axAttempt = await textExtractor.inspectViaAccessibility(pid: windowInfo.pid)
+            if let axTitle = axAttempt.windowTitle, !axTitle.isEmpty {
+                effectiveTitle = axTitle
+            }
+            documentURL = axAttempt.documentPathOrURL
+
+            // Re-check exclusions using the resolved AX window title.
             if ExclusionMatcher.isExcluded(
                 bundleID: windowInfo.bundleID,
                 appName: windowInfo.appName,
@@ -334,79 +427,138 @@ public final class ScreenObserver: @unchecked Sendable {
                 return
             }
 
-            let hash = Self.sha256Hex(axResult.text)
-            let isDuplicate = stateLock.withLock { () -> Bool in
-                let prev = lastContentHashByWindow[windowKey]
-                lastWindowKey = windowKey
-                if prev == hash { return true }
-                lastContentHashByWindow[windowKey] = hash
-                return false
-            }
-
-            if !isDuplicate {
-                cont.yield(
-                    ScreenObservation(
-                        appBundleId: windowInfo.bundleID,
-                        appName: windowInfo.appName,
-                        windowTitle: effectiveTitle,
-                        displayId: windowInfo.displayID,
-                        extractedText: axResult.text,
-                        extractionSource: .accessibility,
-                        contentHash: hash,
-                        capturedAt: Date()
-                    )
-                )
-            }
-            return
-        }
-
-        // Pass 2: ScreenCaptureKit screenshot + pixel-diff gate + Vision OCR (discard image immediately).
-        guard CGPreflightScreenCaptureAccess() else { return }
-        guard let image = await captureWindowOrDisplayImage(for: windowInfo) else { return }
-
-        // Pixel-diff check to avoid wasting CPU/battery on static screens.
-        if let fingerprint = TextExtractor.computeFingerprint(image: image) {
-            let shouldSkipOCR = stateLock.withLock { () -> Bool in
-                let prev = lastFingerprintByWindow[windowKey]
-                lastFingerprintByWindow[windowKey] = fingerprint
-                lastWindowKey = windowKey
-                if !windowChanged, let prev {
-                    return TextExtractor.meanAbsoluteDifference(prev, fingerprint) < pixelDiffThreshold
+            if let axResult = axAttempt.result {
+                let windowKey = "\(windowInfo.bundleID)|\(effectiveTitle)"
+                let enrichedText = Self.prependDocumentURL(documentURL, to: axResult.text)
+                let hash = Self.sha256Hex(enrichedText)
+                let isDuplicate = stateLock.withLock { () -> Bool in
+                    let prev = lastContentHashByWindow[windowKey]
+                    lastWindowKey = windowKey
+                    if prev == hash { return true }
+                    lastContentHashByWindow[windowKey] = hash
+                    return false
                 }
-                return false
-            }
-            if shouldSkipOCR {
+
+                if !isDuplicate {
+                    cont.yield(
+                        ScreenObservation(
+                            appBundleId: windowInfo.bundleID,
+                            appName: windowInfo.appName,
+                            windowTitle: effectiveTitle,
+                            displayId: windowInfo.displayID,
+                            extractedText: enrichedText,
+                            extractionSource: .accessibility,
+                            contentHash: hash,
+                            capturedAt: Date()
+                        )
+                    )
+                }
                 return
             }
         }
 
-        guard let ocrResult = await textExtractor.extractViaVisionOCR(image: image, fastMode: fastOCR) else {
-            return
+        let windowKey = "\(windowInfo.bundleID)|\(effectiveTitle)"
+        let windowChanged = (windowKey != prevWindowKey) || reason == .appOrWindowChange
+
+        // Pass 2: ScreenCaptureKit screenshot + pixel-diff gate + Vision OCR (discard image immediately).
+        if screenGranted {
+            let (image, captureError) = await captureWindowOrDisplayImage(for: windowInfo)
+            if let image {
+                // Pixel-diff check to avoid wasting CPU/battery on static screens.
+                var shouldSkipOCR = false
+                if let fingerprint = TextExtractor.computeFingerprint(image: image) {
+                    shouldSkipOCR = stateLock.withLock { () -> Bool in
+                        let prev = lastFingerprintByWindow[windowKey]
+                        lastFingerprintByWindow[windowKey] = fingerprint
+                        if !windowChanged, let prev,
+                           TextExtractor.meanAbsoluteDifference(prev, fingerprint) < pixelDiffThreshold {
+                            lastWindowKey = windowKey
+                            return true
+                        }
+                        return false
+                    }
+                }
+
+                if shouldSkipOCR {
+                    return
+                }
+
+                if let ocrResult = await textExtractor.extractViaVisionOCR(image: image, fastMode: fastOCR) {
+                    // `image` goes out of scope immediately after OCR; never persisted to disk.
+                    let enrichedText = Self.prependDocumentURL(documentURL, to: ocrResult.text)
+                    let hash = Self.sha256Hex(enrichedText)
+                    let isDuplicate = stateLock.withLock { () -> Bool in
+                        let prev = lastContentHashByWindow[windowKey]
+                        lastWindowKey = windowKey
+                        if prev == hash { return true }
+                        lastContentHashByWindow[windowKey] = hash
+                        return false
+                    }
+
+                    if !isDuplicate {
+                        cont.yield(
+                            ScreenObservation(
+                                appBundleId: windowInfo.bundleID,
+                                appName: windowInfo.appName,
+                                windowTitle: effectiveTitle,
+                                displayId: windowInfo.displayID,
+                                extractedText: enrichedText,
+                                extractionSource: .visionOCR,
+                                contentHash: hash,
+                                capturedAt: Date()
+                            )
+                        )
+                    }
+                    return
+                }
+            } else if let captureError {
+                diagHandler?(.captureFailed(captureError))
+            }
         }
 
-        // `image` goes out of scope immediately after OCR; never persisted to disk.
-        let hash = Self.sha256Hex(ocrResult.text)
+        // Pass 3: App / window metadata fallback on actual window switches so activity always registers.
+        let shouldEmitFallback: Bool = stateLock.withLock {
+            windowKey != lastWindowKey
+        }
+        guard shouldEmitFallback else { return }
+
+        let fallbackText = Self.buildMetadataFallbackText(
+            appName: windowInfo.appName,
+            windowTitle: effectiveTitle,
+            documentURL: documentURL,
+            accessibilityGranted: axTrusted,
+            screenRecordingGranted: screenGranted
+        )
+        let hash = Self.sha256Hex(fallbackText)
         let isDuplicate = stateLock.withLock { () -> Bool in
             let prev = lastContentHashByWindow[windowKey]
+            lastWindowKey = windowKey
             if prev == hash { return true }
             lastContentHashByWindow[windowKey] = hash
             return false
         }
-
         guard !isDuplicate else { return }
 
         cont.yield(
             ScreenObservation(
                 appBundleId: windowInfo.bundleID,
                 appName: windowInfo.appName,
-                windowTitle: windowInfo.windowTitle,
+                windowTitle: effectiveTitle,
                 displayId: windowInfo.displayID,
-                extractedText: ocrResult.text,
-                extractionSource: .visionOCR,
+                extractedText: fallbackText,
+                extractionSource: .windowMetadata,
                 contentHash: hash,
                 capturedAt: Date()
             )
         )
+    }
+
+    private static func prependDocumentURL(_ documentURL: String?, to text: String) -> String {
+        guard let documentURL, !documentURL.isEmpty else { return text }
+        if text.contains(documentURL) {
+            return text
+        }
+        return "URL: \(documentURL)\n\(text)"
     }
 
     // MARK: - Active Window & Multi-Display Resolution
@@ -490,31 +642,58 @@ public final class ScreenObserver: @unchecked Sendable {
 
     // MARK: - ScreenCaptureKit Capture (macOS 14.0+ ScreenshotManager / macOS 13.0–13.6 One-Shot SCStream)
 
-    private func captureWindowOrDisplayImage(for info: ActiveWindowDescriptor) async -> CGImage? {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
-            return nil
+    private func captureWindowOrDisplayImage(for info: ActiveWindowDescriptor) async -> (image: CGImage?, errorMessage: String?) {
+        let content: SCShareableContent
+        do {
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        } catch {
+            return (nil, error.localizedDescription)
         }
 
-        let targetWindow = info.windowID.flatMap { id in
+        let targetWindow: SCWindow? = info.windowID.flatMap { id in
             content.windows.first(where: { $0.windowID == id })
-        }
+        } ?? content.windows
+            .filter { $0.owningApplication?.processID == info.pid && $0.frame.width >= 100 && $0.frame.height >= 60 }
+            .max(by: { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) })
+
         let targetDisplay = content.displays.first(where: { $0.displayID == info.displayID }) ?? content.displays.first
 
-        let filter: SCContentFilter
-        let sourceWidth: Int
-        let sourceHeight: Int
+        var lastError: String?
+
         if let targetWindow {
-            filter = SCContentFilter(desktopIndependentWindow: targetWindow)
-            sourceWidth = max(1, Int(targetWindow.frame.width))
-            sourceHeight = max(1, Int(targetWindow.frame.height))
-        } else if let targetDisplay {
-            filter = SCContentFilter(display: targetDisplay, excludingWindows: [])
-            sourceWidth = max(1, targetDisplay.width)
-            sourceHeight = max(1, targetDisplay.height)
-        } else {
-            return nil
+            let filter = SCContentFilter(desktopIndependentWindow: targetWindow)
+            let result = await captureImage(
+                filter: filter,
+                sourceWidth: max(1, Int(targetWindow.frame.width)),
+                sourceHeight: max(1, Int(targetWindow.frame.height))
+            )
+            if let image = result.image {
+                return (image, nil)
+            }
+            lastError = result.errorMessage
         }
 
+        if let targetDisplay {
+            let filter = SCContentFilter(display: targetDisplay, excludingWindows: [])
+            let result = await captureImage(
+                filter: filter,
+                sourceWidth: max(1, targetDisplay.width),
+                sourceHeight: max(1, targetDisplay.height)
+            )
+            if let image = result.image {
+                return (image, nil)
+            }
+            lastError = result.errorMessage ?? lastError
+        }
+
+        return (nil, lastError ?? "No capturable window or display found.")
+    }
+
+    private func captureImage(
+        filter: SCContentFilter,
+        sourceWidth: Int,
+        sourceHeight: Int
+    ) async -> (image: CGImage?, errorMessage: String?) {
         let maxDimension = 1920.0
         let scale = min(1.0, maxDimension / Double(max(sourceWidth, sourceHeight)))
         let outWidth = max(16, Int(Double(sourceWidth) * scale))
@@ -525,9 +704,15 @@ public final class ScreenObserver: @unchecked Sendable {
             config.width = outWidth
             config.height = outHeight
             config.showsCursor = false
-            return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            do {
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                return (image, nil)
+            } catch {
+                return (nil, error.localizedDescription)
+            }
         } else {
-            return await captureSingleFrameViaSCStream(filter: filter, width: outWidth, height: outHeight)
+            let image = await captureSingleFrameViaSCStream(filter: filter, width: outWidth, height: outHeight)
+            return (image, image == nil ? "SCStream one-shot frame capture timed out." : nil)
         }
     }
 

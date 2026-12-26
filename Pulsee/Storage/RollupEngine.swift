@@ -99,11 +99,11 @@ public actor RollupEngine {
             }
 
             let existingTasks = try await database.fetchTaskItems()
-            let synthesis: RollupSynthesisResult
-            let usedLLM: Bool
+            var synthesis: RollupSynthesisResult
+            var usedLLM: Bool
 
             if let modelURL = context.llmModelURL, FileManager.default.fileExists(atPath: modelURL.path) {
-                synthesis = try await llmEngine.synthesizeRollup(
+                let llmResult = try await llmEngine.synthesizeRollup(
                     transcripts: transcripts,
                     screenEvents: screenEvents,
                     scratchpadNotes: scratchpadNotes,
@@ -111,7 +111,22 @@ public actor RollupEngine {
                     tierConfig: context.tierConfig,
                     modelURL: modelURL
                 )
-                usedLLM = true
+                let llmEmpty = llmResult.activityCards.isEmpty
+                    && llmResult.didTasks.isEmpty
+                    && llmResult.doingTasks.isEmpty
+                    && llmResult.needToDoTasks.isEmpty
+                    && llmResult.completedExistingTitles.isEmpty
+                if llmEmpty {
+                    synthesis = Self.heuristicRollup(
+                        transcripts: transcripts,
+                        screenEvents: screenEvents,
+                        scratchpadNotes: scratchpadNotes
+                    )
+                    usedLLM = false
+                } else {
+                    synthesis = llmResult
+                    usedLLM = true
+                }
             } else {
                 synthesis = Self.heuristicRollup(
                     transcripts: transcripts,
@@ -189,31 +204,47 @@ public actor RollupEngine {
 
         if !screenEvents.isEmpty {
             let grouped = Dictionary(grouping: screenEvents, by: \.appName)
-            let topAppEntry = grouped.max { $0.value.count < $1.value.count }
-            let primaryApp = topAppEntry?.key ?? "Workspace"
-            let uniqueTitles = Array(Set(screenEvents.map(\.windowTitle))).prefix(3)
-            let category = guessCategory(appName: primaryApp, hasTranscripts: !transcripts.isEmpty)
-            var summaryParts: [String] = []
-            if !uniqueTitles.isEmpty {
-                summaryParts.append("Active across: \(uniqueTitles.joined(separator: ", ")).")
-            }
-            if !transcripts.isEmpty {
-                summaryParts.append("Captured \(transcripts.count) transcript segment(s).")
-            }
-            if !scratchpadNotes.isEmpty {
-                summaryParts.append("Logged \(scratchpadNotes.count) scratchpad note(s).")
-            }
-            cards.append(
-                SynthesizedActivityCard(
-                    title: "Working in \(primaryApp)",
-                    summary: summaryParts.isEmpty ? "Captured screen activity." : summaryParts.joined(separator: " "),
-                    category: category,
-                    primaryApp: primaryApp,
-                    startedAt: start,
-                    endedAt: end,
-                    sourceCount: screenEvents.count + transcripts.count + scratchpadNotes.count
+            let sortedGroups = grouped.values
+                .sorted { ($0.map(\.capturedAt).min() ?? .distantPast) < ($1.map(\.capturedAt).min() ?? .distantPast) }
+                .prefix(6)
+            let hasThemSpeaker = transcripts.contains { $0.speaker == .them }
+
+            for groupEvents in sortedGroups {
+                guard let primaryApp = groupEvents.first?.appName else { continue }
+                let groupStart = groupEvents.map(\.capturedAt).min() ?? start
+                let groupEnd = groupEvents.map(\.capturedAt).max() ?? end
+                let uniqueTitles = Array(NSOrderedSet(array: groupEvents.map(\.windowTitle)).compactMap { $0 as? String }).prefix(3)
+                let combinedTitle = uniqueTitles.joined(separator: " ")
+                let category = guessCategory(
+                    appName: primaryApp,
+                    windowTitle: combinedTitle,
+                    hasTranscripts: !transcripts.isEmpty,
+                    hasThemSpeaker: hasThemSpeaker
                 )
-            )
+                var summaryParts: [String] = []
+                if !uniqueTitles.isEmpty {
+                    summaryParts.append("Active across: \(uniqueTitles.joined(separator: ", ")).")
+                }
+                if sortedGroups.count == 1 {
+                    if !transcripts.isEmpty {
+                        summaryParts.append("Captured \(transcripts.count) transcript segment(s).")
+                    }
+                    if !scratchpadNotes.isEmpty {
+                        summaryParts.append("Logged \(scratchpadNotes.count) scratchpad note(s).")
+                    }
+                }
+                cards.append(
+                    SynthesizedActivityCard(
+                        title: "Working in \(primaryApp)",
+                        summary: summaryParts.isEmpty ? "Captured screen activity." : summaryParts.joined(separator: " "),
+                        category: category,
+                        primaryApp: primaryApp,
+                        startedAt: groupStart,
+                        endedAt: groupEnd,
+                        sourceCount: groupEvents.count
+                    )
+                )
+            }
         } else if !transcripts.isEmpty {
             let meCount = transcripts.filter { $0.speaker == .me }.count
             let themCount = transcripts.count - meCount
@@ -309,22 +340,39 @@ public actor RollupEngine {
         try await database.setMetadata(key: Self.watermarkKey, value: String(date.timeIntervalSince1970))
     }
 
-    private static func guessCategory(appName: String, hasTranscripts: Bool) -> ActivityCategory {
-        if hasTranscripts { return .meeting }
-        let lower = appName.lowercased()
-        if lower.contains("xcode") || lower.contains("code") || lower.contains("terminal") || lower.contains("cursor") {
-            return .coding
-        }
-        if lower.contains("slack") || lower.contains("mail") || lower.contains("messages") || lower.contains("teams") {
-            return .communication
-        }
-        if lower.contains("zoom") || lower.contains("meet") || lower.contains("facetime") {
+    private static func guessCategory(
+        appName: String,
+        windowTitle: String,
+        hasTranscripts: Bool,
+        hasThemSpeaker: Bool
+    ) -> ActivityCategory {
+        let lowerApp = appName.lowercased()
+        let lowerTitle = windowTitle.lowercased()
+        if lowerApp.contains("zoom") || lowerApp.contains("meet") || lowerApp.contains("facetime") || lowerApp.contains("webex") {
             return .meeting
         }
-        if lower.contains("notes") || lower.contains("notion") || lower.contains("pages") || lower.contains("obsidian") {
+        if hasThemSpeaker && hasTranscripts {
+            return .meeting
+        }
+        if lowerTitle.contains("gmail") || lowerTitle.contains("inbox") || lowerTitle.contains("outlook")
+            || lowerTitle.contains("mail") || lowerTitle.contains("slack") || lowerTitle.contains("messages")
+            || lowerTitle.contains("discord") {
+            return .communication
+        }
+        if lowerTitle.contains("github") || lowerTitle.contains("pull request") || lowerTitle.contains("localhost")
+            || lowerTitle.contains("xcode") || lowerTitle.contains("vscode") {
+            return .coding
+        }
+        if lowerApp.contains("xcode") || lowerApp.contains("code") || lowerApp.contains("terminal") || lowerApp.contains("cursor") {
+            return .coding
+        }
+        if lowerApp.contains("slack") || lowerApp.contains("mail") || lowerApp.contains("messages") || lowerApp.contains("teams") || lowerApp.contains("discord") {
+            return .communication
+        }
+        if lowerApp.contains("notes") || lowerApp.contains("notion") || lowerApp.contains("pages") || lowerApp.contains("obsidian") {
             return .writing
         }
-        if lower.contains("safari") || lower.contains("chrome") || lower.contains("arc") || lower.contains("firefox") {
+        if lowerApp.contains("safari") || lowerApp.contains("chrome") || lowerApp.contains("arc") || lowerApp.contains("firefox") {
             return .browsing
         }
         return .other

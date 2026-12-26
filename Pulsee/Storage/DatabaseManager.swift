@@ -549,6 +549,45 @@ public actor DatabaseManager {
         return results
     }
 
+    public func fetchRecentScreenEvents(sessionId: String? = nil, limit: Int = 50) throws -> [ScreenEvent] {
+        let whereClause = sessionId != nil ? "WHERE session_id = ?" : ""
+        let sql = """
+        SELECT id, session_id, app_bundle_id, app_name, window_title, display_id, extracted_text, extraction_source, content_hash, captured_at
+        FROM screen_events
+        \(whereClause)
+        ORDER BY captured_at DESC
+        LIMIT ?;
+        """
+        let stmt = try prepare(sql)
+        defer { sqlite3_finalize(stmt) }
+
+        var bindIdx: Int32 = 1
+        if let sessionId {
+            bindText(stmt, index: bindIdx, value: sessionId)
+            bindIdx += 1
+        }
+        sqlite3_bind_int(stmt, bindIdx, Int32(limit))
+
+        var results: [ScreenEvent] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            results.append(
+                ScreenEvent(
+                    id: readText(stmt, index: 0),
+                    sessionId: readOptionalText(stmt, index: 1),
+                    appBundleId: readText(stmt, index: 2),
+                    appName: readText(stmt, index: 3),
+                    windowTitle: readText(stmt, index: 4),
+                    displayId: UInt32(max(0, sqlite3_column_int64(stmt, 5))),
+                    extractedText: readText(stmt, index: 6),
+                    extractionSource: ExtractionSource(rawValue: readText(stmt, index: 7)) ?? .accessibility,
+                    contentHash: readText(stmt, index: 8),
+                    capturedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9))
+                )
+            )
+        }
+        return results
+    }
+
     // MARK: - Scratchpad Notes
 
     public func insertScratchpadNote(_ note: ScratchpadNote) throws {

@@ -33,6 +33,9 @@ public final class PulseeCoordinator: ObservableObject {
     @Published public private(set) var activeMicName: String = MicAudioCapture.currentDefaultInputDeviceName()
     @Published public private(set) var activeSystemAudioBackend: SystemAudioBackendKind?
     @Published public private(set) var latestScreenContext: ScreenObservation?
+    @Published public private(set) var recentScreenEvents: [ScreenEvent] = []
+    @Published public private(set) var screenPermissionsMissing = false
+    @Published public private(set) var screenObserverDiagnosticMessage: String?
 
     @Published public private(set) var sessions: [CaptureSession] = []
     @Published public private(set) var liveTranscripts: [TranscriptChunk] = []
@@ -114,6 +117,7 @@ public final class PulseeCoordinator: ObservableObject {
         }
 
         statusBannerMessage = nil
+        permissionManager.refreshAll()
         let session = CaptureSession(
             startedAt: Date(),
             mode: captureMode,
@@ -161,6 +165,15 @@ public final class PulseeCoordinator: ObservableObject {
 
         // Start Screen Observer ONLY in full mode (zero screen-recording overhead in audio-only mode).
         if captureMode == .full {
+            let axGranted = permissionManager.accessibilityStatus == .granted
+            let srGranted = permissionManager.screenRecordingStatus == .granted
+            screenPermissionsMissing = (!axGranted && !srGranted)
+            if screenPermissionsMissing {
+                screenObserverDiagnosticMessage = "Grant Accessibility or Screen Recording in Settings → Permissions to capture full email & page text (logging app switches only)."
+            } else {
+                screenObserverDiagnosticMessage = nil
+            }
+
             let cfg = hardwareProfiler.activeConfiguration
             let isPaused = hardwareProfiler.snapshot.throttleState.isPaused
             let fastOCR = hardwareProfiler.activeTier == .lite || hardwareProfiler.snapshot.throttleState.isThrottled
@@ -180,6 +193,9 @@ public final class PulseeCoordinator: ObservableObject {
                     await self?.handleScreenObservation(obs, sessionId: session.id)
                 }
             }
+        } else {
+            screenPermissionsMissing = false
+            screenObserverDiagnosticMessage = nil
         }
 
         await reloadSessions()
@@ -292,6 +308,10 @@ public final class PulseeCoordinator: ObservableObject {
 
         do {
             try await database.insertScreenEvent(event)
+            recentScreenEvents.insert(event, at: 0)
+            if recentScreenEvents.count > 50 {
+                recentScreenEvents.removeLast(recentScreenEvents.count - 50)
+            }
             databaseSizeBytes = await database.databaseFileSizeBytes()
         } catch {
             statusBannerMessage = "Failed to save screen context: \(error.localizedDescription)"
@@ -532,6 +552,8 @@ public final class PulseeCoordinator: ObservableObject {
         Task {
             try? await database.clearCapturedData()
             self.liveTranscripts = []
+            self.recentScreenEvents = []
+            self.latestScreenContext = nil
             self.scratchpadNotes = []
             self.activityCards = []
             self.tasks = []
@@ -547,6 +569,7 @@ public final class PulseeCoordinator: ObservableObject {
 
     public func reloadAllData() async {
         await reloadSessions()
+        await reloadRecentScreenEvents()
         await reloadScratchpad()
         await reloadActivityCards()
         await reloadTasks()
@@ -559,6 +582,11 @@ public final class PulseeCoordinator: ObservableObject {
     public func reloadActivityCards() async {
         guard let database else { return }
         activityCards = (try? await database.fetchActivityCards(forDay: selectedTimelineDate, limit: 200)) ?? []
+    }
+
+    private func reloadRecentScreenEvents() async {
+        guard let database else { return }
+        recentScreenEvents = (try? await database.fetchRecentScreenEvents(limit: 50)) ?? []
     }
 
     private func reloadSessions() async {
@@ -628,6 +656,22 @@ public final class PulseeCoordinator: ObservableObject {
                 }
             }
         )
+        screenObserver.setDiagnosticHandler { [weak self] diag in
+            Task { @MainActor in
+                guard let self else { return }
+                switch diag {
+                case .permissionsMissing(let axGranted, let screenGranted):
+                    self.screenPermissionsMissing = (!axGranted && !screenGranted)
+                    self.permissionManager.refreshAll()
+                    self.screenObserverDiagnosticMessage = "Grant Accessibility or Screen Recording in Settings → Permissions to capture full email & page text (logging app switches only)."
+                case .captureFailed(let msg):
+                    self.screenObserverDiagnosticMessage = "Screen OCR capture error: \(msg)"
+                case .active(let axGranted, let screenGranted):
+                    self.screenPermissionsMissing = (!axGranted && !screenGranted)
+                    self.screenObserverDiagnosticMessage = nil
+                }
+            }
+        }
     }
 
     private func observeHardwareChanges() {
@@ -637,6 +681,26 @@ public final class PulseeCoordinator: ObservableObject {
                 self?.pushScreenObserverConfig()
             }
             .store(in: &cancellables)
+
+        Publishers.CombineLatest(
+            permissionManager.$accessibilityStatus,
+            permissionManager.$screenRecordingStatus
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] axStatus, screenStatus in
+            guard let self else { return }
+            let missing = (axStatus != .granted && screenStatus != .granted)
+            if !missing {
+                self.screenPermissionsMissing = false
+                if let msg = self.screenObserverDiagnosticMessage,
+                   msg.contains("Settings → Permissions") {
+                    self.screenObserverDiagnosticMessage = nil
+                }
+            } else if self.isCapturing && self.captureMode == .full {
+                self.screenPermissionsMissing = true
+            }
+        }
+        .store(in: &cancellables)
     }
 
     private func pushScreenObserverConfig() {

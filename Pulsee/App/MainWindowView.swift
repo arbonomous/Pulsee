@@ -213,17 +213,26 @@ struct EmptyStateView: View {
 
 // MARK: - Tab 1: Live / Notes
 
+private enum LiveFeedSegment: String, CaseIterable, Identifiable {
+    case transcript
+    case screen
+
+    var id: String { rawValue }
+}
+
 private struct LiveAndNotesView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
+    @EnvironmentObject private var permissionManager: PermissionManager
     @State private var scratchpadDraft = ""
+    @State private var selectedFeed: LiveFeedSegment = .transcript
 
     var body: some View {
         HSplitView {
-            // Left Pane: Live Dual-Track Transcript & Capture Telemetry
+            // Left Pane: Live Dual-Track Transcript, Screen Activity & Capture Telemetry
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Live Transcript")
+                        Text("Live Feed")
                             .font(.headline)
                         HStack(spacing: 8) {
                             Text("Mic: \(coordinator.activeMicName)")
@@ -243,7 +252,7 @@ private struct LiveAndNotesView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    .frame(width: 140)
+                    .frame(width: 168)
                     .disabled(coordinator.isCapturing)
                 }
                 .padding(12)
@@ -257,46 +266,147 @@ private struct LiveAndNotesView: View {
                     .padding(.bottom, 8)
                 }
 
-                if let ctx = coordinator.latestScreenContext {
-                    HStack(spacing: 6) {
-                        Image(systemName: ctx.extractionSource == .accessibility ? "accessibility" : "text.viewfinder")
-                            .font(.caption2)
-                        Text("\(ctx.appName) — \(ctx.windowTitle)")
-                            .font(.caption2)
-                            .lineLimit(1)
-                        Spacer()
-                        Text(ctx.extractionSource.displayName)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+                // Screen Awareness Status & Permission Callout
+                if coordinator.captureMode == .full || coordinator.latestScreenContext != nil || !coordinator.recentScreenEvents.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if coordinator.screenPermissionsMissing {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.shield.fill")
+                                    .foregroundColor(.orange)
+                                    .font(.caption)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Accessibility or Screen Recording permission is required to read email & page text (app switches are still logged).")
+                                        .font(.caption2)
+                                        .foregroundColor(.primary)
+                                    HStack(spacing: 6) {
+                                        Button("Accessibility") {
+                                            Task { await permissionManager.requestAccess(for: .accessibility) }
+                                        }
+                                        .controlSize(.mini)
+                                        Button("Screen Recording") {
+                                            Task { await permissionManager.requestAccess(for: .screenRecording) }
+                                        }
+                                        .controlSize(.mini)
+                                        OpenSettingsButton {
+                                            Text("Permissions…")
+                                        }
+                                        .controlSize(.mini)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.orange.opacity(0.12))
+                        } else if let diag = coordinator.screenObserverDiagnosticMessage {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .font(.caption2)
+                                    .foregroundColor(.orange)
+                                Text(diag)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color.orange.opacity(0.08))
+                        }
+
+                        if let ctx = coordinator.latestScreenContext {
+                            Button {
+                                selectedFeed = .screen
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: ctx.extractionSource.systemImage)
+                                        .font(.caption2)
+                                    Text("\(ctx.appName) — \(ctx.windowTitle)")
+                                        .font(.caption2)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(ctx.extractionSource.displayName)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color.secondary.opacity(0.08))
+                        } else if coordinator.isCapturing && coordinator.captureMode == .full {
+                            HStack(spacing: 6) {
+                                Image(systemName: "macwindow")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                Text("Screen watcher active — switch to another app (e.g. Mail, Chrome) to capture context")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color.secondary.opacity(0.06))
+                        }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Color.secondary.opacity(0.08))
                 }
+
+                // Feed Switcher: Transcript vs Screen Activity
+                HStack {
+                    Picker("Feed", selection: $selectedFeed) {
+                        Text("Transcript (\(coordinator.liveTranscripts.count))").tag(LiveFeedSegment.transcript)
+                        Text("Screen Activity (\(coordinator.recentScreenEvents.count))").tag(LiveFeedSegment.screen)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
 
                 Divider()
 
-                if coordinator.liveTranscripts.isEmpty {
-                    EmptyStateView(
-                        systemImage: "waveform",
-                        title: coordinator.isCapturing ? "Listening locally…" : "No live transcript yet",
-                        message: "Start Capture to record dual-track microphone (\"Me\") and meeting audio (\"Them\") entirely on-device."
-                    )
-                } else {
-                    ScrollViewReader { proxy in
+                if selectedFeed == .screen {
+                    if coordinator.recentScreenEvents.isEmpty {
+                        EmptyStateView(
+                            systemImage: "macwindow",
+                            title: coordinator.isCapturing ? "Waiting for app switch…" : "No screen activity logged yet",
+                            message: "Switch to Mail, Chrome, Xcode, or another app while Audio + Screen capture is active to inspect captured context here."
+                        )
+                    } else {
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 10) {
-                                ForEach(coordinator.liveTranscripts) { chunk in
-                                    TranscriptRowView(chunk: chunk)
-                                        .id(chunk.id)
+                            LazyVStack(alignment: .leading, spacing: 8) {
+                                ForEach(coordinator.recentScreenEvents) { event in
+                                    ScreenEventRowView(event: event)
                                 }
                             }
                             .padding(12)
                         }
-                        .onChange(of: coordinator.liveTranscripts.count) { _ in
-                            if let lastId = coordinator.liveTranscripts.last?.id {
-                                withAnimation {
-                                    proxy.scrollTo(lastId, anchor: .bottom)
+                    }
+                } else {
+                    if coordinator.liveTranscripts.isEmpty {
+                        EmptyStateView(
+                            systemImage: "waveform",
+                            title: coordinator.isCapturing ? "Listening locally…" : "No live transcript yet",
+                            message: "Start Capture to record dual-track microphone (\"Me\") and meeting audio (\"Them\") entirely on-device."
+                        )
+                    } else {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 10) {
+                                    ForEach(coordinator.liveTranscripts) { chunk in
+                                        TranscriptRowView(chunk: chunk)
+                                            .id(chunk.id)
+                                    }
+                                }
+                                .padding(12)
+                            }
+                            .onChange(of: coordinator.liveTranscripts.count) { _ in
+                                if let lastId = coordinator.liveTranscripts.last?.id {
+                                    withAnimation {
+                                        proxy.scrollTo(lastId, anchor: .bottom)
+                                    }
                                 }
                             }
                         }
@@ -425,6 +535,58 @@ private struct TranscriptRowView: View {
     }
 }
 
+private struct ScreenEventRowView: View {
+    let event: ScreenEvent
+
+    private var badgeColor: Color {
+        switch event.extractionSource {
+        case .accessibility: return .green
+        case .visionOCR: return .blue
+        case .windowMetadata: return .orange
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: event.extractionSource.systemImage)
+                    .font(.caption2)
+                    .foregroundColor(badgeColor)
+                Text(event.appName)
+                    .font(.caption.weight(.semibold))
+                Text("— \(event.windowTitle)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Text(event.extractionSource.displayName)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(badgeColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(badgeColor.opacity(0.12))
+                    .clipShape(Capsule())
+                Text(event.capturedAt, style: .time)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+
+            Text(event.extractedText)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .lineLimit(3)
+                .textSelection(.enabled)
+        }
+        .padding(10)
+        .background(Color(NSColor.controlBackgroundColor))
+        .cornerRadius(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
+        )
+    }
+}
+
 // MARK: - Tab 2: Timeline (Activity Cards)
 
 private struct TimelineView: View {
@@ -471,10 +633,16 @@ private struct TimelineView: View {
             Divider()
 
             if coordinator.activityCards.isEmpty {
+                let pendingMessage: String = {
+                    if !coordinator.recentScreenEvents.isEmpty || !coordinator.liveTranscripts.isEmpty {
+                        return "\(coordinator.recentScreenEvents.count) screen event(s) and \(coordinator.liveTranscripts.count) transcript(s) captured. Click Run Rollup Now to synthesize Activity Cards (automatic rollups pause in Low Power Mode)."
+                    }
+                    return "Capture audio or screen context, or click Run Rollup Now to synthesize Activity Cards locally."
+                }()
                 EmptyStateView(
                     systemImage: "timeline.selection",
                     title: "No activity cards for this day",
-                    message: "Capture audio or screen context, or click Run Rollup Now to synthesize Activity Cards locally."
+                    message: pendingMessage
                 )
             } else {
                 ScrollView {
