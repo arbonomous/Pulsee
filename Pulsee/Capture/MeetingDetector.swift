@@ -252,9 +252,7 @@ private struct MeetingPromptPillView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "waveform.circle.fill")
-                .font(.title3)
-                .foregroundColor(.green)
+            PulseeBrandIconView(size: 30)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Call detected in \(meeting.providerName)")
@@ -271,7 +269,7 @@ private struct MeetingPromptPillView: View {
                 onRecord()
             }
             .buttonStyle(.borderedProminent)
-            .tint(.green)
+            .tint(PulseeTheme.brandCoral)
             .controlSize(.small)
 
             Button("Dismiss") {
@@ -288,7 +286,7 @@ private struct MeetingPromptPillView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                .stroke(PulseeTheme.brandAmber.opacity(0.32), lineWidth: 1)
         )
     }
 }

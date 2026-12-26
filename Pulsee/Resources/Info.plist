@@ -8,6 +8,10 @@
     <string>Pulsee</string>
     <key>CFBundleExecutable</key>
     <string>Pulsee</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.pulsee.app</string>
     <key>CFBundleInfoDictionaryVersion</key>

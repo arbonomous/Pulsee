@@ -12,10 +12,8 @@ struct OnboardingView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 // Header
-                HStack(spacing: 14) {
-                    Image(systemName: "waveform.circle.fill")
-                        .font(.system(size: 46))
-                        .foregroundColor(.accentColor)
+                HStack(spacing: 16) {
+                    PulseeBrandIconView(size: 64)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Welcome to Pulsee")
@@ -49,6 +47,7 @@ struct OnboardingView: View {
                                     modelManager.downloadTier(hardwareProfiler.activeTier)
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .tint(PulseeTheme.brandCoral)
                                 .controlSize(.small)
 
                                 OpenSettingsButton {
@@ -168,6 +167,7 @@ struct OnboardingView: View {
                         Label("Continue to Pulsee", systemImage: "arrow.right.circle.fill")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(PulseeTheme.brandCoral)
                     .controlSize(.large)
                 }
                 .padding(.top, 4)
@@ -178,6 +178,7 @@ struct OnboardingView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color(NSColor.windowBackgroundColor))
+        .tint(PulseeTheme.brandAmber)
         .onAppear {
             permissionManager.refreshAll()
             hardwareProfiler.refresh()
@@ -195,7 +196,7 @@ struct OnboardingView: View {
             HStack(spacing: 10) {
                 ZStack {
                     Circle()
-                        .fill(isComplete ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.15))
+                        .fill(isComplete ? Color.green.opacity(0.18) : PulseeTheme.brandAmber.opacity(0.16))
                         .frame(width: 26, height: 26)
                     if isComplete {
                         Image(systemName: "checkmark")
@@ -204,7 +205,7 @@ struct OnboardingView: View {
                     } else {
                         Text(step)
                             .font(.caption.bold())
-                            .foregroundColor(.accentColor)
+                            .foregroundColor(PulseeTheme.brandAmber)
                     }
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -220,11 +221,11 @@ struct OnboardingView: View {
             content()
         }
         .padding(16)
-        .background(Color(NSColor.controlBackgroundColor))
+        .background(PulseeTheme.cardSurface)
         .cornerRadius(12)
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.secondary.opacity(0.15), lineWidth: 1)
+                .stroke(PulseeTheme.hairline, lineWidth: 1)
         )
     }
 

@@ -150,6 +150,18 @@ if command -v plutil >/dev/null 2>&1; then
     fi
 fi
 
+# Bundle official macOS AppIcon.icns (and AppIcon.png for in-app brand rendering).
+if command -v iconutil >/dev/null 2>&1 && [[ -d "${ROOT_DIR}/Pulsee/Resources/AppIcon.iconset" ]]; then
+    echo "==> Compiling AppIcon.icns via iconutil..."
+    iconutil -c icns "${ROOT_DIR}/Pulsee/Resources/AppIcon.iconset" -o "${RESOURCES_DIR}/AppIcon.icns"
+elif [[ -f "${ROOT_DIR}/Pulsee/Resources/AppIcon.icns" ]]; then
+    echo "==> Copying prebuilt AppIcon.icns..."
+    cp "${ROOT_DIR}/Pulsee/Resources/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+fi
+if [[ -f "${ROOT_DIR}/Pulsee/Resources/AppIcon.png" ]]; then
+    cp "${ROOT_DIR}/Pulsee/Resources/AppIcon.png" "${RESOURCES_DIR}/AppIcon.png"
+fi
+
 # Copy embedded whisper.framework and llama.framework slices for macOS.
 copy_framework() {
     local fw_name="$1"

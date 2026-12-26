@@ -31,12 +31,12 @@ struct PulseeApp: App {
                 .environmentObject(coordinator.permissionManager)
                 .environmentObject(coordinator.modelManager)
                 .environmentObject(coordinator.updateManager)
-                .frame(minWidth: 880, minHeight: 560)
+                .frame(minWidth: 920, minHeight: 580)
                 .onAppear {
                     appDelegate.coordinator = coordinator
                 }
         }
-        .defaultSize(width: 1040, height: 690)
+        .defaultSize(width: 1120, height: 720)
 
         Window("Quick Scratchpad", id: "scratchpad") {
             QuickScratchpadWindowView()
@@ -62,23 +62,22 @@ struct PulseeApp: App {
                 .environmentObject(coordinator.modelManager)
                 .environmentObject(coordinator.updateManager)
         } label: {
-            Image(systemName: menuBarIconName)
-                .symbolRenderingMode(.hierarchical)
+            Image(nsImage: PulseeTheme.menuBarImage(state: menuBarIconState))
         }
         .menuBarExtraStyle(.window)
     }
 
-    private var menuBarIconName: String {
+    private var menuBarIconState: MenuBarIconState {
         if coordinator.isAudioCapturing {
-            return "waveform.circle.fill"
+            return .recording
         }
         if coordinator.detectedMeeting != nil {
-            return "mic.circle.fill"
+            return .callDetected
         }
         if coordinator.isScreenTracking {
-            return "waveform.circle"
+            return .watching
         }
-        return "pause.circle"
+        return .paused
     }
 }
 
@@ -126,27 +125,28 @@ struct MenuBarPopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             // Header
-            HStack {
-                HStack(spacing: 6) {
+            HStack(spacing: 8) {
+                PulseeBrandIconView(size: 22)
+                Text("Pulsee")
+                    .font(.headline.weight(.semibold))
+                Spacer()
+                HStack(spacing: 5) {
                     Circle()
                         .fill(statusDotColor)
-                        .frame(width: 8, height: 8)
-                    Text("Pulsee")
-                        .font(.headline)
+                        .frame(width: 6, height: 6)
+                    Text(statusBadgeText)
+                        .font(.caption2.monospacedDigit().weight(.medium))
                 }
-                Spacer()
-                Text(statusBadgeText)
-                    .font(.caption.monospacedDigit())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.15))
-                    .clipShape(Capsule())
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(PulseeTheme.subtleFill)
+                .clipShape(Capsule())
             }
 
             if let meeting = coordinator.detectedMeeting, !coordinator.isAudioCapturing {
                 HStack(spacing: 8) {
                     Image(systemName: "mic.circle.fill")
-                        .foregroundColor(.green)
+                        .foregroundColor(PulseeTheme.brandCoral)
                     Text("Call in \(meeting.providerName)")
                         .font(.caption.weight(.semibold))
                     Spacer()
@@ -154,7 +154,7 @@ struct MenuBarPopoverView: View {
                         coordinator.acceptDetectedMeeting()
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.green)
+                    .tint(PulseeTheme.brandCoral)
                     .controlSize(.mini)
                     Button("Dismiss") {
                         coordinator.dismissDetectedMeeting()
@@ -163,21 +163,21 @@ struct MenuBarPopoverView: View {
                     .controlSize(.mini)
                 }
                 .padding(8)
-                .background(Color.green.opacity(0.14))
+                .background(PulseeTheme.brandAmber.opacity(0.14))
                 .cornerRadius(8)
             }
 
             if hardwareProfiler.snapshot.throttleState != .normal {
                 HStack(spacing: 6) {
                     Image(systemName: hardwareProfiler.snapshot.throttleState.isPaused ? "pause.circle.fill" : "leaf.fill")
-                        .foregroundColor(hardwareProfiler.snapshot.throttleState.isPaused ? .orange : .yellow)
+                        .foregroundColor(hardwareProfiler.snapshot.throttleState.isPaused ? .orange : PulseeTheme.brandAmber)
                     Text(hardwareProfiler.snapshot.throttleState.label)
                         .font(.caption2)
                         .lineLimit(2)
                 }
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.12))
+                .background(PulseeTheme.brandAmber.opacity(0.11))
                 .cornerRadius(6)
             }
 
@@ -196,7 +196,7 @@ struct MenuBarPopoverView: View {
                 }
                 .controlSize(.large)
                 .buttonStyle(.borderedProminent)
-                .tint(coordinator.isAudioCapturing ? .red : .accentColor)
+                .tint(coordinator.isAudioCapturing ? .red : PulseeTheme.brandCoral)
 
                 HStack(spacing: 6) {
                     Button {
@@ -228,11 +228,11 @@ struct MenuBarPopoverView: View {
 
             if coordinator.isAudioCapturing {
                 VStack(spacing: 6) {
-                    AudioMeterRow(label: "Me", level: coordinator.micLevel, color: .accentColor)
-                    AudioMeterRow(label: "Them", level: coordinator.systemAudioLevel, color: .green)
+                    PulseAudioVisualizerRow(label: "Me", level: coordinator.micLevel, color: PulseeTheme.speakerMe)
+                    PulseAudioVisualizerRow(label: "Them", level: coordinator.systemAudioLevel, color: PulseeTheme.speakerThem)
                 }
                 .padding(8)
-                .background(Color.secondary.opacity(0.08))
+                .background(PulseeTheme.subtleFill)
                 .cornerRadius(8)
             }
 

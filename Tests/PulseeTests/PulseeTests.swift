@@ -620,4 +620,43 @@ final class PulseeTests: XCTestCase {
         XCTAssertTrue(remainingSessions.isEmpty)
         await db.close()
     }
+
+    func testBrandThemeMarkdownAndMenuBarIcon() {
+        let md = """
+        ## Summary
+        Discussed **local-first** branding.
+        ### Action Items
+        - Ship Concept 1 icon
+        * Update sidebar toolbar
+        • Verify light and dark mode
+        """
+        let blocks = MarkdownNoteParser.parseBlocks(md)
+        XCTAssertEqual(blocks.count, 6)
+        XCTAssertEqual(blocks[0], .heading(level: 2, text: "Summary"))
+        XCTAssertEqual(blocks[1], .paragraph(text: "Discussed **local-first** branding."))
+        XCTAssertEqual(blocks[2], .heading(level: 3, text: "Action Items"))
+        XCTAssertEqual(blocks[3], .bullet(text: "Ship Concept 1 icon"))
+        XCTAssertEqual(blocks[4], .bullet(text: "Update sidebar toolbar"))
+        XCTAssertEqual(blocks[5], .bullet(text: "Verify light and dark mode"))
+
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        XCTAssertEqual(PulseeTheme.formatDuration(from: base, to: base.addingTimeInterval(25)), "<1m")
+        XCTAssertEqual(PulseeTheme.formatDuration(from: base, to: base.addingTimeInterval(720)), "12m")
+        XCTAssertEqual(PulseeTheme.formatDuration(from: base, to: base.addingTimeInterval(3600)), "1h")
+        XCTAssertEqual(PulseeTheme.formatDuration(from: base, to: base.addingTimeInterval(4500)), "1h 15m")
+
+        let watching = PulseeTheme.menuBarImage(state: .watching)
+        let paused = PulseeTheme.menuBarImage(state: .paused)
+        let recording = PulseeTheme.menuBarImage(state: .recording)
+        let callDetected = PulseeTheme.menuBarImage(state: .callDetected)
+
+        for img in [watching, paused, recording, callDetected] {
+            XCTAssertEqual(img.size.width, 18)
+            XCTAssertEqual(img.size.height, 18)
+        }
+        XCTAssertTrue(watching.isTemplate)
+        XCTAssertTrue(paused.isTemplate)
+        XCTAssertFalse(recording.isTemplate)
+        XCTAssertFalse(callDetected.isTemplate)
+    }
 }

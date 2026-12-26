@@ -22,7 +22,11 @@ let package = Package(
             path: "Pulsee",
             exclude: [
                 "Resources/Info.plist",
-                "Resources/Pulsee.entitlements"
+                "Resources/Pulsee.entitlements",
+                "Resources/AppIcon.icns",
+                "Resources/AppIcon.png",
+                "Resources/AppIcon.iconset",
+                "Resources/Assets.xcassets"
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),

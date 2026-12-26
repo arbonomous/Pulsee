@@ -17,11 +17,318 @@ struct MainWindowView: View {
                 mainWorkspace
             }
         }
+        .tint(PulseeTheme.brandAmber)
     }
 
     private var mainWorkspace: some View {
+        NavigationSplitView {
+            sidebarContent
+                .navigationSplitViewColumnWidth(min: 205, ideal: 225, max: 270)
+        } detail: {
+            detailContent
+        }
+        .searchable(
+            text: $coordinator.searchQuery,
+            placement: .toolbar,
+            prompt: "Search transcripts, emails, notes, tasks"
+        )
+        .onChange(of: coordinator.searchQuery) { newQuery in
+            coordinator.updateSearch(query: newQuery)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .automatic) {
+                toolbarScreenMenu
+
+                Button {
+                    coordinator.toggleAudioCapture()
+                } label: {
+                    if coordinator.isAudioCapturing {
+                        Label("Stop · \(formattedDuration(coordinator.captureElapsedSeconds))", systemImage: "stop.circle.fill")
+                    } else {
+                        Label("Record Audio", systemImage: "mic.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(coordinator.isAudioCapturing ? .red : PulseeTheme.brandCoral)
+                .help("Toggle dual-track microphone (\"Me\") and meeting audio (\"Them\") recording")
+
+                toolbarUpdateButton
+
+                Button {
+                    coordinator.copyStandupSummary()
+                } label: {
+                    Image(systemName: "doc.on.clipboard")
+                }
+                .help("Copy Did / Doing / Need to Do summary")
+
+                Button {
+                    coordinator.exportSelectedDayMarkdown()
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .help("Export activity timeline & tasks as Markdown")
+
+                OpenSettingsButton {
+                    Image(systemName: "gearshape")
+                }
+                .help("Open Pulsee Settings")
+            }
+        }
+    }
+
+    // MARK: - Translucent Native Sidebar
+
+    private var sidebarContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Brand Header
+            HStack(spacing: 10) {
+                PulseeBrandIconView(size: 28)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Pulsee")
+                        .font(.headline.weight(.semibold))
+                    Text("On-Device")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+
+                Spacer()
+
+                Text(hardwareProfiler.activeTier.displayName)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(PulseeTheme.brandAmber)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(PulseeTheme.brandAmber.opacity(0.14))
+                    .clipShape(Capsule())
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+
+            Divider()
+                .opacity(0.5)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Workspace Navigation
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("WORKSPACE")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 2)
+
+                        sidebarNavRow(
+                            tab: .live,
+                            badgeCount: coordinator.isAudioCapturing ? coordinator.liveTranscripts.count : nil,
+                            badgeColor: .red
+                        )
+                        sidebarNavRow(
+                            tab: .timeline,
+                            badgeCount: coordinator.activityCards.isEmpty ? nil : coordinator.activityCards.count,
+                            badgeColor: PulseeTheme.brandAmber
+                        )
+                        sidebarNavRow(
+                            tab: .tasks,
+                            badgeCount: openTaskCount > 0 ? openTaskCount : nil,
+                            badgeColor: PulseeTheme.brandCoral
+                        )
+                    }
+
+                    // Sessions History
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text("SESSIONS")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if !coordinator.sessions.isEmpty {
+                                Text("\(coordinator.sessions.count)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 2)
+
+                        Button {
+                            coordinator.selectedMainTab = .live
+                            Task { await coordinator.selectSession(nil) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(liveDotColor)
+                                    .frame(width: 7, height: 7)
+                                Text("Live / Today")
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                coordinator.selectedMainTab == .live && coordinator.selectedSessionId == nil
+                                    ? PulseeTheme.brandAmber.opacity(0.16)
+                                    : Color.clear
+                            )
+                            .cornerRadius(7)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if coordinator.sessions.isEmpty {
+                            Text("Recorded calls & voice notes appear here.")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                        } else {
+                            ForEach(coordinator.sessions) { session in
+                                let isSelected = coordinator.selectedMainTab == .live && coordinator.selectedSessionId == session.id
+                                Button {
+                                    coordinator.selectedMainTab = .live
+                                    Task { await coordinator.selectSession(session) }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(session.title)
+                                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                                            .foregroundColor(isSelected ? .primary : .primary.opacity(0.88))
+                                            .lineLimit(1)
+                                        HStack(spacing: 4) {
+                                            Text(session.startedAt, style: .date)
+                                            Text("·")
+                                            Text(session.startedAt, style: .time)
+                                        }
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundColor(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(isSelected ? PulseeTheme.brandAmber.opacity(0.16) : Color.clear)
+                                    .cornerRadius(7)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("Delete Session", role: .destructive) {
+                                        coordinator.deleteSession(session)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 12)
+            }
+
+            Divider()
+                .opacity(0.5)
+
+            // Bottom Screen Status Card
+            sidebarScreenStatusFooter
+                .padding(10)
+        }
+    }
+
+    private func sidebarNavRow(tab: MainTab, badgeCount: Int?, badgeColor: Color) -> some View {
+        let isActive = coordinator.selectedMainTab == tab
+            && (tab != .live || coordinator.selectedSessionId == nil)
+        return Button {
+            coordinator.selectedMainTab = tab
+            if tab != .live {
+                coordinator.searchQuery = ""
+            }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: tab.systemImage)
+                    .font(.subheadline)
+                    .foregroundColor(isActive ? PulseeTheme.brandCoral : .secondary)
+                    .frame(width: 18)
+                Text(tab.rawValue)
+                    .font(.subheadline.weight(isActive ? .semibold : .regular))
+                    .foregroundColor(isActive ? .primary : .primary.opacity(0.88))
+                Spacer()
+                if let count = badgeCount {
+                    Text("\(count)")
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundColor(isActive ? badgeColor : .secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(isActive ? badgeColor.opacity(0.16) : PulseeTheme.subtleFill)
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(isActive ? PulseeTheme.brandAmber.opacity(0.15) : Color.clear)
+            .cornerRadius(7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var sidebarScreenStatusFooter: some View {
+        let isPaused = coordinator.screenTrackingPausedUntil != nil
+        let statusColor: Color = coordinator.isScreenTracking ? .green : (isPaused ? PulseeTheme.brandAmber : .secondary)
+        let title = coordinator.isScreenTracking ? "Watching Screen" : (isPaused ? "Tracking Paused" : "Screen Off")
+        let subtitle: String = {
+            if coordinator.isScreenTracking, let ctx = coordinator.latestScreenContext {
+                return ctx.appName
+            }
+            if isPaused { return "Privacy pause active" }
+            return "Click to configure"
+        }()
+
+        return Menu {
+            if coordinator.isScreenTracking {
+                Button("Pause 15 minutes") { coordinator.pauseScreenTracking(minutes: 15) }
+                Button("Pause 1 hour") { coordinator.pauseScreenTracking(minutes: 60) }
+                Divider()
+                Button("Turn Screen Tracking Off") { coordinator.stopScreenTracking() }
+            } else {
+                Button("Start Watching Screen") { coordinator.resumeScreenTracking() }
+                if isPaused {
+                    Button("Turn Screen Tracking Off") { coordinator.stopScreenTracking() }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.primary)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            .padding(8)
+            .background(PulseeTheme.subtleFill)
+            .cornerRadius(8)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(PulseeTheme.hairline, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+    }
+
+    // MARK: - Main Detail Content
+
+    private var detailContent: some View {
         VStack(spacing: 0) {
-            // Top Status & Action Banners
+            // Contextual Action Banners
             if case .updating(let stage) = updateManager.state {
                 UpdateProgressBannerView(stage: stage)
             } else if case .updateAvailable(let info) = updateManager.state,
@@ -59,35 +366,6 @@ struct MainWindowView: View {
                 }
             }
 
-            // Tab Header Bar with Decoupled Screen Tracking & Audio Controls
-            HStack(spacing: 10) {
-                Picker("Section", selection: $coordinator.selectedMainTab) {
-                    ForEach(MainTab.allCases) { tab in
-                        Label(tab.rawValue, systemImage: tab.systemImage)
-                            .tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 380)
-
-                Spacer()
-
-                screenTrackingMenuButton
-                audioCaptureButton
-                updateHeaderButton
-
-                OpenSettingsButton {
-                    Image(systemName: "gearshape")
-                }
-                .help("Open Pulsee Settings")
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Color(NSColor.windowBackgroundColor))
-
-            Divider()
-
-            // Main Content or Global FTS5 Search Results
             if !coordinator.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 SearchResultsListView()
             } else {
@@ -101,104 +379,38 @@ struct MainWindowView: View {
                 }
             }
         }
-        .searchable(
-            text: $coordinator.searchQuery,
-            placement: .toolbar,
-            prompt: "Search transcripts, screen OCR, notes, tasks (FTS5)"
-        )
-        .onChange(of: coordinator.searchQuery) { newQuery in
-            coordinator.updateSearch(query: newQuery)
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
-                Button {
-                    coordinator.copyStandupSummary()
-                } label: {
-                    Label("Copy Standup", systemImage: "doc.on.clipboard")
-                }
-                .help("Copy Did / Doing / Need to Do summary to clipboard")
-
-                Button {
-                    coordinator.exportSelectedDayMarkdown()
-                } label: {
-                    Label("Export Markdown", systemImage: "square.and.arrow.up")
-                }
-                .help("Export activity timeline and tasks as Markdown")
-            }
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var screenTrackingMenuButton: some View {
-        let isPaused = coordinator.screenTrackingPausedUntil != nil
-        let labelTitle: String
-        let iconName: String
-        let tintColor: Color
+    // MARK: - Unified Toolbar Helpers
 
-        if coordinator.isScreenTracking {
-            labelTitle = "Watching"
-            iconName = "eye"
-            tintColor = .green
-        } else if isPaused {
-            labelTitle = "Paused"
-            iconName = "pause.circle"
-            tintColor = .orange
-        } else {
-            labelTitle = "Screen Off"
-            iconName = "eye.slash"
-            tintColor = .secondary
-        }
+    private var toolbarScreenMenu: some View {
+        let isPaused = coordinator.screenTrackingPausedUntil != nil
+        let labelTitle = coordinator.isScreenTracking ? "Watching" : (isPaused ? "Paused" : "Screen Off")
+        let iconName = coordinator.isScreenTracking ? "eye" : (isPaused ? "pause.circle" : "eye.slash")
+        let tintColor: Color = coordinator.isScreenTracking ? .green : (isPaused ? PulseeTheme.brandAmber : .secondary)
 
         return Menu {
             if coordinator.isScreenTracking {
-                Button("Pause 15 minutes") {
-                    coordinator.pauseScreenTracking(minutes: 15)
-                }
-                Button("Pause 1 hour") {
-                    coordinator.pauseScreenTracking(minutes: 60)
-                }
+                Button("Pause 15 minutes") { coordinator.pauseScreenTracking(minutes: 15) }
+                Button("Pause 1 hour") { coordinator.pauseScreenTracking(minutes: 60) }
                 Divider()
-                Button("Turn Screen Tracking Off") {
-                    coordinator.stopScreenTracking()
-                }
+                Button("Turn Screen Tracking Off") { coordinator.stopScreenTracking() }
             } else {
-                Button("Start Watching Screen") {
-                    coordinator.resumeScreenTracking()
-                }
+                Button("Start Watching Screen") { coordinator.resumeScreenTracking() }
                 if isPaused {
-                    Button("Turn Screen Tracking Off") {
-                        coordinator.stopScreenTracking()
-                    }
+                    Button("Turn Screen Tracking Off") { coordinator.stopScreenTracking() }
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: iconName)
-                Text(labelTitle)
-            }
-            .foregroundColor(tintColor)
+            Label(labelTitle, systemImage: iconName)
+                .foregroundColor(tintColor)
         }
-        .menuStyle(.borderedButton)
-        .fixedSize()
-        .help("Passive screen tracking controls (independent of microphone recording)")
-    }
-
-    private var audioCaptureButton: some View {
-        Button {
-            coordinator.toggleAudioCapture()
-        } label: {
-            if coordinator.isAudioCapturing {
-                Label("Stop · \(formattedDuration(coordinator.captureElapsedSeconds))", systemImage: "stop.circle.fill")
-            } else {
-                Label("Record Audio", systemImage: "mic.fill")
-            }
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(coordinator.isAudioCapturing ? .red : .accentColor)
-        .help("Toggle dual-track microphone (\"Me\") and meeting audio (\"Them\") recording")
+        .help("Passive screen tracking controls")
     }
 
     @ViewBuilder
-    private var updateHeaderButton: some View {
+    private var toolbarUpdateButton: some View {
         switch updateManager.state {
         case .updateAvailable(let info):
             Button {
@@ -211,24 +423,12 @@ struct MainWindowView: View {
             .help("Pull latest changes, rebuild Pulsee, and relaunch")
 
         case .checking:
-            Button {} label: {
-                HStack(spacing: 6) {
-                    ProgressView().scaleEffect(0.55)
-                    Text("Checking…")
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(true)
+            ProgressView().scaleEffect(0.55)
+                .help("Checking GitHub for updates…")
 
         case .updating:
-            Button {} label: {
-                HStack(spacing: 6) {
-                    ProgressView().scaleEffect(0.55)
-                    Text("Updating…")
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(true)
+            ProgressView().scaleEffect(0.55)
+                .help("Updating Pulsee…")
 
         default:
             Button {
@@ -236,9 +436,19 @@ struct MainWindowView: View {
             } label: {
                 Image(systemName: "arrow.triangle.2.circlepath")
             }
-            .buttonStyle(.bordered)
-            .help("Check GitHub for the latest Pulsee build and update in place")
+            .help("Check GitHub for the latest Pulsee build")
         }
+    }
+
+    private var openTaskCount: Int {
+        coordinator.tasks(in: .doing).count + coordinator.tasks(in: .needToDo).count
+    }
+
+    private var liveDotColor: Color {
+        if coordinator.isAudioCapturing { return .red }
+        if coordinator.isScreenTracking { return .green }
+        if coordinator.screenTrackingPausedUntil != nil { return PulseeTheme.brandAmber }
+        return .secondary.opacity(0.4)
     }
 
     private func formattedDuration(_ totalSeconds: Int) -> String {
@@ -257,9 +467,7 @@ private struct DetectedMeetingBannerView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "mic.circle.fill")
-                .font(.title3)
-                .foregroundColor(.green)
+            PulseeBrandIconView(size: 20)
             Text("Call detected in \(meeting.providerName) — record \"Me\" + \"Them\" locally?")
                 .font(.caption.weight(.medium))
             Spacer()
@@ -267,7 +475,7 @@ private struct DetectedMeetingBannerView: View {
                 onRecord()
             }
             .buttonStyle(.borderedProminent)
-            .tint(.green)
+            .tint(PulseeTheme.brandCoral)
             .controlSize(.small)
             Button("Dismiss") {
                 onDismiss()
@@ -276,8 +484,8 @@ private struct DetectedMeetingBannerView: View {
             .controlSize(.small)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .background(Color.green.opacity(0.14))
+        .padding(.vertical, 8)
+        .background(PulseeTheme.brandAmber.opacity(0.14))
     }
 }
 
@@ -286,7 +494,7 @@ private struct UpdateProgressBannerView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ProgressView().scaleEffect(0.65)
+            ProgressView().scaleEffect(0.6)
             Text(stage)
                 .font(.caption.weight(.medium))
             Spacer()
@@ -297,7 +505,7 @@ private struct UpdateProgressBannerView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color.accentColor.opacity(0.12))
+        .background(PulseeTheme.brandAmber.opacity(0.12))
     }
 }
 
@@ -352,8 +560,8 @@ private struct UpdateAvailableBannerView: View {
             .buttonStyle(.borderless)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color.green.opacity(0.12))
+        .padding(.vertical, 9)
+        .background(Color.green.opacity(0.11))
     }
 }
 
@@ -363,14 +571,12 @@ private struct OnboardingBannerView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(.title3)
-                .foregroundColor(.accentColor)
+            PulseeBrandIconView(size: 22)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Download Local Models for \(hardwareProfiler.activeTier.displayName) Tier")
                     .font(.subheadline.weight(.semibold))
-                Text("Detected \(String(format: "%.0f", hardwareProfiler.snapshot.totalRAMGB)) GB RAM · \(hardwareProfiler.snapshot.architecture.displayName). Models are downloaded once to ~/Library/Application Support/Pulsee/Models/.")
+                Text("Detected \(String(format: "%.0f", hardwareProfiler.snapshot.totalRAMGB)) GB RAM · \(hardwareProfiler.snapshot.architecture.displayName). Stored locally in Application Support.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -381,6 +587,7 @@ private struct OnboardingBannerView: View {
                 modelManager.downloadTier(hardwareProfiler.activeTier)
             }
             .buttonStyle(.borderedProminent)
+            .tint(PulseeTheme.brandCoral)
             .controlSize(.small)
 
             OpenSettingsButton {
@@ -389,8 +596,8 @@ private struct OnboardingBannerView: View {
             .controlSize(.small)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color.accentColor.opacity(0.1))
+        .padding(.vertical, 9)
+        .background(PulseeTheme.brandAmber.opacity(0.10))
     }
 }
 
@@ -400,7 +607,7 @@ private struct ThrottleWarningBanner: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: state.isPaused ? "exclamationmark.triangle.fill" : "leaf.fill")
-                .foregroundColor(state.isPaused ? .orange : .yellow)
+                .foregroundColor(state.isPaused ? .orange : PulseeTheme.brandAmber)
             Text(state.label)
                 .font(.caption.weight(.medium))
             Spacer()
@@ -412,7 +619,7 @@ private struct ThrottleWarningBanner: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-        .background((state.isPaused ? Color.orange : Color.yellow).opacity(0.14))
+        .background((state.isPaused ? Color.orange : PulseeTheme.brandAmber).opacity(0.11))
     }
 }
 
@@ -423,7 +630,7 @@ private struct StatusMessageBanner: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle")
-                .foregroundColor(.secondary)
+                .foregroundColor(PulseeTheme.brandAmber)
             Text(message)
                 .font(.caption)
                 .lineLimit(2)
@@ -438,7 +645,7 @@ private struct StatusMessageBanner: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-        .background(Color.secondary.opacity(0.1))
+        .background(PulseeTheme.subtleFill)
     }
 }
 
@@ -452,22 +659,22 @@ struct EmptyStateView: View {
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: systemImage)
-                .font(.system(size: 36))
-                .foregroundColor(.secondary.opacity(0.7))
+                .font(.system(size: 32, weight: .light))
+                .foregroundColor(PulseeTheme.brandAmber.opacity(0.72))
             Text(title)
                 .font(.headline)
             Text(message)
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
+                .frame(maxWidth: 340)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
+        .padding(28)
     }
 }
 
-// MARK: - Tab 1: Live / Notes with Collapsible Sessions Sidebar
+// MARK: - Tab 1: Live / Notes (2-Pane Refined Craft Workspace)
 
 private enum LiveFeedSegment: String, CaseIterable, Identifiable {
     case transcript
@@ -481,7 +688,6 @@ private struct LiveAndNotesView: View {
     @EnvironmentObject private var permissionManager: PermissionManager
     @State private var scratchpadDraft = ""
     @State private var selectedFeed: LiveFeedSegment = .transcript
-    @State private var showSessionsSidebar = true
 
     private var isViewingHistory: Bool {
         coordinator.selectedSessionId != nil
@@ -505,28 +711,12 @@ private struct LiveAndNotesView: View {
 
     var body: some View {
         HSplitView {
-            // Optional Left Sidebar: Past Sessions History
-            if showSessionsSidebar {
-                SessionsSidebarView()
-                    .frame(minWidth: 185, idealWidth: 210, maxWidth: 260)
-            }
-
-            // Center Pane: Transcripts / Screen Activity Feed
+            // Left Pane: Live Transcript / Screen Activity
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            showSessionsSidebar.toggle()
-                        }
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Toggle Sessions sidebar")
-
+                HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         if let viewed = coordinator.selectedSession {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 8) {
                                 Text(viewed.title)
                                     .font(.headline)
                                     .lineLimit(1)
@@ -541,10 +731,10 @@ private struct LiveAndNotesView: View {
                         } else {
                             Text("Live Feed")
                                 .font(.headline)
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 Text("Mic: \(coordinator.activeMicName)")
                                 if let backend = coordinator.activeSystemAudioBackend {
-                                    Text("· System: \(backend.rawValue)")
+                                    Text("· \(backend.rawValue)")
                                 }
                             }
                             .font(.caption2)
@@ -553,28 +743,37 @@ private struct LiveAndNotesView: View {
                     }
 
                     Spacer()
+
+                    Picker("Feed", selection: $selectedFeed) {
+                        Text("Transcript (\(displayedTranscripts.count))").tag(LiveFeedSegment.transcript)
+                        Text("Screen (\(displayedScreenEvents.count))").tag(LiveFeedSegment.screen)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 210)
                 }
-                .padding(12)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
 
                 if !isViewingHistory && coordinator.isAudioCapturing {
-                    HStack(spacing: 16) {
-                        AudioMeterRow(label: "Me", level: coordinator.micLevel, color: .accentColor)
-                        AudioMeterRow(label: "Them", level: coordinator.systemAudioLevel, color: .green)
+                    HStack(spacing: 18) {
+                        PulseAudioVisualizerRow(label: "Me", level: coordinator.micLevel, color: PulseeTheme.speakerMe)
+                        PulseAudioVisualizerRow(label: "Them", level: coordinator.systemAudioLevel, color: PulseeTheme.speakerThem)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
                 }
 
-                // Screen Awareness Status & Permission Callout (Live view)
+                // Screen Awareness Status Strip
                 if !isViewingHistory && (coordinator.isScreenTracking || coordinator.latestScreenContext != nil || coordinator.screenPermissionsMissing) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         if coordinator.screenPermissionsMissing {
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: "exclamationmark.shield.fill")
                                     .foregroundColor(.orange)
                                     .font(.caption)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Accessibility or Screen Recording permission is required to read email & page text (app switches are still logged).")
+                                    Text("Grant Accessibility or Screen Recording to read email & page text (app switches still log).")
                                         .font(.caption2)
                                         .foregroundColor(.primary)
                                     HStack(spacing: 6) {
@@ -594,9 +793,9 @@ private struct LiveAndNotesView: View {
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Color.orange.opacity(0.12))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 7)
+                            .background(Color.orange.opacity(0.11))
                         } else if let diag = coordinator.screenObserverDiagnosticMessage {
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle")
@@ -608,7 +807,7 @@ private struct LiveAndNotesView: View {
                                     .lineLimit(2)
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 16)
                             .padding(.vertical, 5)
                             .background(Color.orange.opacity(0.08))
                         }
@@ -620,6 +819,7 @@ private struct LiveAndNotesView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: ctx.extractionSource.systemImage)
                                         .font(.caption2)
+                                        .foregroundColor(PulseeTheme.brandAmber)
                                     Text("\(ctx.appName) — \(ctx.windowTitle)")
                                         .font(.caption2)
                                         .lineLimit(1)
@@ -631,60 +831,49 @@ private struct LiveAndNotesView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 16)
                             .padding(.vertical, 5)
-                            .background(Color.secondary.opacity(0.08))
+                            .background(PulseeTheme.subtleFill)
                         } else if coordinator.isScreenTracking {
                             HStack(spacing: 6) {
                                 Image(systemName: "eye")
                                     .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                Text("Screen watcher active — switch to another app (e.g. Mail, Chrome) to capture context")
+                                    .foregroundColor(.green)
+                                Text("Screen watcher active — switch to Mail, Chrome, or another app to capture context")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 16)
                             .padding(.vertical, 5)
-                            .background(Color.secondary.opacity(0.06))
+                            .background(PulseeTheme.subtleFill)
                         }
                     }
                 }
 
-                // Feed Switcher: Transcript vs Screen Activity
-                HStack {
-                    Picker("Feed", selection: $selectedFeed) {
-                        Text("Transcript (\(displayedTranscripts.count))").tag(LiveFeedSegment.transcript)
-                        Text("Screen Activity (\(displayedScreenEvents.count))").tag(LiveFeedSegment.screen)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-
                 Divider()
+                    .opacity(0.6)
 
                 if selectedFeed == .screen {
                     if displayedScreenEvents.isEmpty {
                         EmptyStateView(
                             systemImage: "macwindow",
                             title: isViewingHistory
-                                ? "No screen activity recorded in this session"
+                                ? "No screen activity in this session"
                                 : (coordinator.isScreenTracking ? "Waiting for app switch…" : "Screen tracking is off"),
                             message: isViewingHistory
-                                ? "Switch back to Live to see passive daily screen context."
-                                : "Toggle Watching on in the top bar and switch to Mail, Chrome, Xcode, or another app."
+                                ? "Return to Live / Today to see passive daily screen context."
+                                : "Toggle Watching on and switch to Mail, Chrome, or Xcode to inspect captured context."
                         )
                     } else {
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 8) {
+                            LazyVStack(alignment: .leading, spacing: 10) {
                                 ForEach(displayedScreenEvents) { event in
                                     ScreenEventRowView(event: event)
                                 }
                             }
-                            .padding(12)
+                            .padding(16)
                         }
                     }
                 } else {
@@ -693,21 +882,21 @@ private struct LiveAndNotesView: View {
                             systemImage: "waveform",
                             title: isViewingHistory
                                 ? "No transcript in this session"
-                                : (coordinator.isAudioCapturing ? "Listening locally…" : "No live transcript yet"),
+                                : (coordinator.isAudioCapturing ? "Listening locally…" : "Ready to listen"),
                             message: isViewingHistory
-                                ? "Select another session from the sidebar or switch back to Live."
-                                : "Click Record Audio to transcribe microphone (\"Me\") and meeting audio (\"Them\") on-device. Passive screen tracking runs separately."
+                                ? "Choose another session in the sidebar or return to Live / Today."
+                                : "Click Record Audio to transcribe microphone (\"Me\") and meeting audio (\"Them\") entirely on-device."
                         )
                     } else {
                         ScrollViewReader { proxy in
                             ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 10) {
+                                LazyVStack(alignment: .leading, spacing: 12) {
                                     ForEach(displayedTranscripts) { chunk in
-                                        TranscriptRowView(chunk: chunk)
+                                        TranscriptBubbleRowView(chunk: chunk)
                                             .id(chunk.id)
                                     }
                                 }
-                                .padding(12)
+                                .padding(16)
                             }
                             .onChange(of: displayedTranscripts.count) { _ in
                                 if !isViewingHistory, let lastId = displayedTranscripts.last?.id {
@@ -720,16 +909,22 @@ private struct LiveAndNotesView: View {
                     }
                 }
             }
-            .frame(minWidth: 340)
+            .frame(minWidth: 360)
 
-            // Right Pane: Scratchpad + AI Meeting Notes
+            // Right Pane: Scratchpad + Rendered Rich Markdown Notes
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Scratchpad")
-                        .font(.headline)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Scratchpad")
+                            .font(.headline)
+                        Spacer()
+                        Text("Tip: TODO: or - [ ]")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
 
                     HStack(spacing: 8) {
-                        TextField("Add note, decision, or TODO: follow-up…", text: $scratchpadDraft)
+                        TextField("Jot a note, decision, or TODO: follow-up…", text: $scratchpadDraft)
                             .textFieldStyle(.roundedBorder)
                             .onSubmit {
                                 coordinator.saveScratchpadNote(scratchpadDraft)
@@ -745,34 +940,51 @@ private struct LiveAndNotesView: View {
                     if !displayedScratchpad.isEmpty {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 6) {
-                                ForEach(displayedScratchpad.prefix(15)) { note in
+                                ForEach(displayedScratchpad.prefix(12)) { note in
                                     HStack(alignment: .top, spacing: 8) {
-                                        Text(note.createdAt, style: .time)
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundColor(.secondary)
+                                        Circle()
+                                            .fill(PulseeTheme.brandAmber.opacity(0.65))
+                                            .frame(width: 5, height: 5)
+                                            .padding(.top, 5)
                                         Text(note.content)
                                             .font(.caption)
                                             .textSelection(.enabled)
                                         Spacer()
+                                        Text(note.createdAt, style: .time)
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundColor(.secondary)
                                     }
-                                    .padding(6)
-                                    .background(Color.secondary.opacity(0.06))
-                                    .cornerRadius(6)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(PulseeTheme.subtleFill)
+                                    .cornerRadius(7)
                                 }
                             }
                         }
-                        .frame(maxHeight: 140)
+                        .frame(maxHeight: 136)
                     }
                 }
-                .padding(12)
+                .padding(16)
 
                 Divider()
+                    .opacity(0.6)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
                         Text(isViewingHistory ? "Session Notes" : "Structured Meeting Notes")
                             .font(.headline)
                         Spacer()
+                        if !displayedNotesMarkdown.isEmpty {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(displayedNotesMarkdown, forType: .string)
+                                coordinator.statusBannerMessage = "Copied meeting notes to clipboard."
+                            } label: {
+                                Label("Copy", systemImage: "doc.on.doc")
+                            }
+                            .controlSize(.small)
+                        }
+
                         Button {
                             Task { await coordinator.generateMeetingNotes() }
                         } label: {
@@ -787,143 +999,72 @@ private struct LiveAndNotesView: View {
                         }
                         .disabled(coordinator.isSynthesizingNotes)
                         .buttonStyle(.borderedProminent)
+                        .tint(PulseeTheme.brandCoral)
                         .controlSize(.small)
                     }
 
                     if displayedNotesMarkdown.isEmpty {
                         EmptyStateView(
-                            systemImage: "note.text",
+                            systemImage: "doc.richtext",
                             title: "Ready to synthesize",
-                            message: "Click Generate Notes to summarize this session using your local GGUF model."
+                            message: "Click Generate Notes to render structured Summary, Decisions, Action Items, and Open Questions locally."
                         )
                     } else {
                         ScrollView {
-                            Text(displayedNotesMarkdown)
-                                .font(.body)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(10)
-                                .background(Color(NSColor.textBackgroundColor))
-                                .cornerRadius(8)
+                            RenderedMarkdownNotesView(markdown: displayedNotesMarkdown)
+                                .padding(14)
                         }
+                        .background(PulseeTheme.elevatedSurface)
+                        .cornerRadius(10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(PulseeTheme.hairline, lineWidth: 1)
+                        )
                     }
                 }
-                .padding(12)
+                .padding(16)
             }
             .frame(minWidth: 320)
         }
     }
 }
 
-private struct SessionsSidebarView: View {
-    @EnvironmentObject private var coordinator: PulseeCoordinator
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Sessions")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.secondary)
-                Spacer()
-                Text("\(coordinator.sessions.count)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundColor(.secondary)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
-            Divider()
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    // Live / Today row
-                    Button {
-                        Task { await coordinator.selectSession(nil) }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(coordinator.isAudioCapturing ? Color.red : (coordinator.isScreenTracking ? Color.green : Color.secondary.opacity(0.4)))
-                                .frame(width: 7, height: 7)
-                            Text("Live / Today")
-                                .font(.caption.weight(.semibold))
-                            Spacer()
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(coordinator.selectedSessionId == nil ? Color.accentColor.opacity(0.16) : Color.clear)
-                        .cornerRadius(6)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if coordinator.sessions.isEmpty {
-                        Text("Recorded calls & voice notes will appear here.")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .padding(8)
-                    } else {
-                        ForEach(coordinator.sessions) { session in
-                            Button {
-                                Task { await coordinator.selectSession(session) }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(session.title)
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                    HStack(spacing: 4) {
-                                        Text(session.startedAt, style: .date)
-                                        Text("·")
-                                        Text(session.startedAt, style: .time)
-                                    }
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundColor(.secondary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .background(coordinator.selectedSessionId == session.id ? Color.accentColor.opacity(0.16) : Color.clear)
-                                .cornerRadius(6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button("Delete Session", role: .destructive) {
-                                    coordinator.deleteSession(session)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(8)
-            }
-        }
-        .background(Color(NSColor.controlBackgroundColor).opacity(0.45))
-    }
-}
-
-private struct TranscriptRowView: View {
+private struct TranscriptBubbleRowView: View {
     let chunk: TranscriptChunk
+
+    private var speakerColor: Color {
+        chunk.speaker == .me ? PulseeTheme.speakerMe : PulseeTheme.speakerThem
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Text(chunk.speaker.displayName)
-                .font(.caption.weight(.semibold))
-                .foregroundColor(chunk.speaker == .me ? .accentColor : .green)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background((chunk.speaker == .me ? Color.accentColor : Color.green).opacity(0.12))
-                .clipShape(Capsule())
-                .frame(width: 54)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(speakerColor)
+                        .frame(width: 6, height: 6)
+                    Text(chunk.speaker.displayName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(speakerColor)
+                    Spacer()
+                    Text(chunk.startedAt, style: .time)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(.secondary)
+                }
 
-            VStack(alignment: .leading, spacing: 2) {
                 Text(chunk.text)
-                    .font(.body)
+                    .font(.callout)
+                    .foregroundColor(.primary)
                     .textSelection(.enabled)
-                Text(chunk.startedAt, style: .time)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundColor(.secondary)
             }
-            Spacer()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(speakerColor.opacity(chunk.speaker == .me ? 0.09 : 0.075))
+            .cornerRadius(10)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(speakerColor.opacity(0.20), lineWidth: 1)
+            )
         }
     }
 }
@@ -931,12 +1072,13 @@ private struct TranscriptRowView: View {
 private struct ScreenEventRowView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
     let event: ScreenEvent
+    @State private var isHovering = false
 
     private var badgeColor: Color {
         switch event.extractionSource {
         case .accessibility: return .green
-        case .visionOCR: return .blue
-        case .windowMetadata: return .orange
+        case .visionOCR: return PulseeTheme.speakerThem
+        case .windowMetadata: return PulseeTheme.brandAmber
         }
     }
 
@@ -982,6 +1124,7 @@ private struct ScreenEventRowView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .frame(width: 20)
+                .opacity(isHovering ? 1.0 : 0.35)
             }
 
             Text(event.extractedText)
@@ -990,24 +1133,40 @@ private struct ScreenEventRowView: View {
                 .lineLimit(3)
                 .textSelection(.enabled)
         }
-        .padding(10)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(8)
+        .padding(11)
+        .background(PulseeTheme.cardSurface)
+        .cornerRadius(10)
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(PulseeTheme.hairline, lineWidth: 1)
         )
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
     }
 }
 
-// MARK: - Tab 2: Timeline (Expandable Activity Cards)
+// MARK: - Tab 2: Timeline (Vertical Rail + Category Tints + Duration Pills)
 
 private struct TimelineView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Text("Timeline")
+                    .font(.headline)
+
+                Spacer()
+
+                Button("Today") {
+                    coordinator.selectedTimelineDate = Date()
+                }
+                .controlSize(.small)
+                .disabled(Calendar.current.isDateInToday(coordinator.selectedTimelineDate))
+
                 DatePicker(
                     "Day",
                     selection: $coordinator.selectedTimelineDate,
@@ -1018,10 +1177,8 @@ private struct TimelineView: View {
                     Task { await coordinator.reloadActivityCards() }
                 }
 
-                Spacer()
-
                 if let last = coordinator.lastRollupTime {
-                    Text("Last rollup: \(last, style: .relative) ago")
+                    Text("Updated \(last, style: .relative) ago")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -1038,17 +1195,21 @@ private struct TimelineView: View {
                         Label("Run Rollup Now", systemImage: "sparkles")
                     }
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(PulseeTheme.brandCoral)
+                .controlSize(.small)
                 .disabled(coordinator.isRunningRollup)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
 
             Divider()
+                .opacity(0.6)
 
             if coordinator.activityCards.isEmpty {
                 let pendingMessage: String = {
                     if !coordinator.recentScreenEvents.isEmpty || !coordinator.liveTranscripts.isEmpty {
-                        return "\(coordinator.recentScreenEvents.count) screen event(s) and \(coordinator.liveTranscripts.count) transcript(s) captured. Click Run Rollup Now to synthesize Activity Cards immediately."
+                        return "\(coordinator.recentScreenEvents.count) screen event(s) and \(coordinator.liveTranscripts.count) transcript(s) ready. Click Run Rollup Now to synthesize Activity Cards."
                     }
                     return "Watch your screen or record a call, then click Run Rollup Now to synthesize Activity Cards locally."
                 }()
@@ -1059,14 +1220,59 @@ private struct TimelineView: View {
                 )
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 12) {
-                        ForEach(coordinator.activityCards) { card in
-                            ActivityCardRowView(card: card)
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(coordinator.activityCards.enumerated()), id: \.element.id) { idx, card in
+                            TimelineRailEntryView(
+                                card: card,
+                                isLast: idx == coordinator.activityCards.count - 1
+                            )
                         }
                     }
-                    .padding(16)
+                    .padding(18)
                 }
             }
+        }
+    }
+}
+
+private struct TimelineRailEntryView: View {
+    let card: ActivityCard
+    let isLast: Bool
+
+    var body: some View {
+        let tint = PulseeTheme.categoryColor(for: card.category)
+        HStack(alignment: .top, spacing: 14) {
+            // Time label
+            Text(card.startedAt, style: .time)
+                .font(.caption.monospacedDigit())
+                .foregroundColor(.secondary)
+                .frame(width: 62, alignment: .trailing)
+                .padding(.top, 14)
+
+            // Vertical rail & category node
+            VStack(spacing: 0) {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 10, height: 10)
+                    .overlay(
+                        Circle()
+                            .stroke(tint.opacity(0.28), lineWidth: 3)
+                    )
+                    .padding(.top, 16)
+
+                if !isLast {
+                    Rectangle()
+                        .fill(PulseeTheme.hairline)
+                        .frame(width: 1.5)
+                        .frame(maxHeight: .infinity)
+                        .padding(.top, 4)
+                }
+            }
+            .frame(width: 16)
+
+            // Card content
+            ActivityCardRowView(card: card, accentColor: tint)
+                .padding(.bottom, isLast ? 0 : 14)
         }
     }
 }
@@ -1074,7 +1280,9 @@ private struct TimelineView: View {
 private struct ActivityCardRowView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
     let card: ActivityCard
+    let accentColor: Color
     @State private var isExpanded = false
+    @State private var isHovering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1095,26 +1303,26 @@ private struct ActivityCardRowView: View {
                 .buttonStyle(.plain)
 
                 Label(card.category.displayName, systemImage: card.category.systemImage)
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.accentColor)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(accentColor)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.12))
+                    .background(accentColor.opacity(0.13))
                     .clipShape(Capsule())
 
                 Text(card.primaryApp)
-                    .font(.caption)
+                    .font(.caption.weight(.medium))
                     .foregroundColor(.secondary)
 
                 Spacer()
 
-                HStack(spacing: 4) {
-                    Text(card.startedAt, style: .time)
-                    Text("–")
-                    Text(card.endedAt, style: .time)
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundColor(.secondary)
+                Text(PulseeTheme.formatDuration(from: card.startedAt, to: card.endedAt))
+                    .font(.caption2.monospacedDigit().weight(.medium))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(PulseeTheme.subtleFill)
+                    .clipShape(Capsule())
 
                 Menu {
                     Button {
@@ -1135,6 +1343,7 @@ private struct ActivityCardRowView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .frame(width: 22)
+                .opacity(isHovering ? 1.0 : 0.35)
             }
 
             Text(card.title)
@@ -1147,23 +1356,31 @@ private struct ActivityCardRowView: View {
 
             if isExpanded {
                 Divider()
+                    .opacity(0.6)
                 evidenceSection
             } else {
-                HStack {
-                    Text("\(card.sourceCount) signal(s) · Click arrow to inspect")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Spacer()
+                HStack(spacing: 6) {
+                    Text("\(card.sourceCount) signal(s)")
+                    Text("·")
+                    Text(card.endedAt, style: .time)
+                    Text("· Click chevron for evidence")
                 }
+                .font(.caption2)
+                .foregroundColor(.secondary.opacity(0.85))
             }
         }
         .padding(14)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(10)
+        .background(PulseeTheme.cardSurface)
+        .cornerRadius(12)
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.secondary.opacity(0.15), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(isHovering ? accentColor.opacity(0.32) : PulseeTheme.hairline, lineWidth: 1)
         )
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
     }
 
     @ViewBuilder
@@ -1195,9 +1412,9 @@ private struct ActivityCardRowView: View {
                                     .lineLimit(2)
                                     .textSelection(.enabled)
                             }
-                            .padding(6)
-                            .background(Color.secondary.opacity(0.06))
-                            .cornerRadius(6)
+                            .padding(7)
+                            .background(PulseeTheme.subtleFill)
+                            .cornerRadius(7)
                         }
                     }
 
@@ -1208,15 +1425,15 @@ private struct ActivityCardRowView: View {
                             HStack(alignment: .top, spacing: 6) {
                                 Text(chunk.speaker.displayName)
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundColor(chunk.speaker == .me ? .accentColor : .green)
+                                    .foregroundColor(chunk.speaker == .me ? PulseeTheme.speakerMe : PulseeTheme.speakerThem)
                                 Text(chunk.text)
                                     .font(.caption2)
                                     .textSelection(.enabled)
                                 Spacer()
                             }
-                            .padding(6)
-                            .background(Color.secondary.opacity(0.06))
-                            .cornerRadius(6)
+                            .padding(7)
+                            .background(PulseeTheme.subtleFill)
+                            .cornerRadius(7)
                         }
                     }
                 }
@@ -1232,7 +1449,7 @@ private struct ActivityCardRowView: View {
     }
 }
 
-// MARK: - Tab 3: Interactive Tasks (Did / Doing / Need to Do)
+// MARK: - Tab 3: Calm Hover-Reveal Tasks Board (Did / Doing / Need to Do)
 
 private struct TasksBoardView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
@@ -1259,6 +1476,7 @@ private struct TasksBoardView: View {
                     submitTask()
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(PulseeTheme.brandCoral)
                 .disabled(newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Divider()
@@ -1273,17 +1491,18 @@ private struct TasksBoardView: View {
                 .frame(width: 118)
                 .help("Filter completed (Did) tasks to Today or All history")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
 
             Divider()
+                .opacity(0.6)
 
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: 14) {
                 ForEach(TaskBucket.allCases) { bucket in
                     TaskColumnView(bucket: bucket, items: coordinator.filteredTasks(in: bucket))
                 }
             }
-            .padding(16)
+            .padding(18)
         }
     }
 
@@ -1298,18 +1517,27 @@ private struct TaskColumnView: View {
     let bucket: TaskBucket
     let items: [TaskItem]
 
+    private var bucketTint: Color {
+        switch bucket {
+        case .did: return Color(red: 0.20, green: 0.70, blue: 0.48)
+        case .doing: return PulseeTheme.brandAmber
+        case .needToDo: return Color(red: 0.45, green: 0.53, blue: 0.62)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(bucket.displayName, systemImage: bucket.systemImage)
-                    .font(.headline)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(bucketTint)
                 Spacer()
                 Text("\(items.count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 6)
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundColor(bucketTint)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.15))
+                    .background(bucketTint.opacity(0.14))
                     .clipShape(Capsule())
             }
 
@@ -1317,12 +1545,12 @@ private struct TaskColumnView: View {
                 Text(bucket == .did && coordinator.taskDateFilter == .today ? "No items completed today" : "No items")
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 80)
-                    .background(Color.secondary.opacity(0.05))
-                    .cornerRadius(8)
+                    .frame(maxWidth: .infinity, minHeight: 84)
+                    .background(PulseeTheme.subtleFill)
+                    .cornerRadius(9)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 9) {
                         ForEach(items) { item in
                             TaskCardView(item: item)
                         }
@@ -1333,8 +1561,12 @@ private struct TaskColumnView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(12)
-        .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
-        .cornerRadius(10)
+        .background(PulseeTheme.cardSurface.opacity(0.65))
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(PulseeTheme.hairline, lineWidth: 1)
+        )
     }
 }
 
@@ -1342,12 +1574,13 @@ private struct TaskCardView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
     let item: TaskItem
     @State private var isEditing = false
+    @State private var isHovering = false
     @State private var draftTitle = ""
     @State private var draftDetails = ""
     @State private var draftPriority: TaskPriority = .medium
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             if isEditing {
                 VStack(alignment: .leading, spacing: 6) {
                     TextField("Task title", text: $draftTitle)
@@ -1371,6 +1604,7 @@ private struct TaskCardView: View {
                             isEditing = false
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(PulseeTheme.brandCoral)
                         .controlSize(.small)
                         .disabled(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -1405,47 +1639,52 @@ private struct TaskCardView: View {
                 }
 
                 HStack(spacing: 6) {
-                    if item.bucket == .needToDo {
+                    // Hover-revealed action controls keep cards calm and prevent layout jitter.
+                    HStack(spacing: 6) {
+                        if item.bucket == .needToDo {
+                            Button {
+                                coordinator.moveTask(item, to: .doing)
+                            } label: {
+                                Label("Start", systemImage: "arrow.right")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+
                         Button {
-                            coordinator.moveTask(item, to: .doing)
+                            draftTitle = item.title
+                            draftDetails = item.details
+                            draftPriority = item.priority
+                            isEditing = true
                         } label: {
-                            Label("Start", systemImage: "arrow.right")
+                            Image(systemName: "pencil")
                                 .font(.caption2)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    }
+                        .buttonStyle(.borderless)
+                        .help("Edit task")
 
-                    Button {
-                        draftTitle = item.title
-                        draftDetails = item.details
-                        draftPriority = item.priority
-                        isEditing = true
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.caption2)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Edit task")
-
-                    Menu {
-                        ForEach(TaskBucket.allCases) { target in
-                            if target != item.bucket {
-                                Button("Move to \(target.displayName)") {
-                                    coordinator.moveTask(item, to: target)
+                        Menu {
+                            ForEach(TaskBucket.allCases) { target in
+                                if target != item.bucket {
+                                    Button("Move to \(target.displayName)") {
+                                        coordinator.moveTask(item, to: target)
+                                    }
                                 }
                             }
+                            Divider()
+                            Button("Delete", role: .destructive) {
+                                coordinator.deleteTask(item)
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.caption)
                         }
-                        Divider()
-                        Button("Delete", role: .destructive) {
-                            coordinator.deleteTask(item)
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.caption)
+                        .menuStyle(.borderlessButton)
+                        .frame(width: 22)
                     }
-                    .menuStyle(.borderlessButton)
-                    .frame(width: 22)
+                    .opacity(isHovering ? 1.0 : 0.0)
+                    .allowsHitTesting(isHovering)
 
                     Spacer()
 
@@ -1459,7 +1698,7 @@ private struct TaskCardView: View {
                                     .lineLimit(1)
                             }
                             .font(.caption2)
-                            .foregroundColor(.accentColor)
+                            .foregroundColor(PulseeTheme.brandAmber)
                         }
                         .buttonStyle(.plain)
                         .help("Jump to originating session or app")
@@ -1471,13 +1710,18 @@ private struct TaskCardView: View {
                 }
             }
         }
-        .padding(10)
-        .background(Color(NSColor.textBackgroundColor))
-        .cornerRadius(8)
+        .padding(11)
+        .background(PulseeTheme.elevatedSurface)
+        .cornerRadius(9)
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.secondary.opacity(0.15), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(isHovering ? PulseeTheme.brandAmber.opacity(0.32) : PulseeTheme.hairline, lineWidth: 1)
         )
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
     }
 
     private var sourceBadgeLabel: String? {
@@ -1494,8 +1738,8 @@ private struct TaskCardView: View {
     private var priorityBadge: some View {
         let color: Color = {
             switch item.priority {
-            case .high: return .red
-            case .medium: return .orange
+            case .high: return PulseeTheme.brandCoral
+            case .medium: return PulseeTheme.brandAmber
             case .low: return .secondary
             }
         }()
@@ -1525,10 +1769,11 @@ private struct SearchResultsListView: View {
                 }
                 .controlSize(.small)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
 
             Divider()
+                .opacity(0.6)
 
             if coordinator.searchResults.isEmpty {
                 EmptyStateView(
@@ -1542,9 +1787,10 @@ private struct SearchResultsListView: View {
                         HStack {
                             Text(result.sourceDisplayName)
                                 .font(.caption2.weight(.semibold))
+                                .foregroundColor(PulseeTheme.brandAmber)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.12))
+                                .background(PulseeTheme.brandAmber.opacity(0.13))
                                 .clipShape(Capsule())
                             Text(result.title)
                                 .font(.subheadline.weight(.medium))
