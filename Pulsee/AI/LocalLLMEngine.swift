@@ -10,7 +10,7 @@ public actor LocalLLMEngine {
     private var loadedContextSize: UInt32 = 0
     private var loadedGPULayers: Int32 = 0
     private var idleUnloadTask: Task<Void, Never>?
-    private var memoryPressureSource: DispatchSourceMemoryPressure? = nil
+    private let memoryPressureSource: DispatchSourceMemoryPressure
     private var isGenerating = false
 
     private static let idleTimeoutSeconds: UInt64 = 10 * 60 // 10 minutes
@@ -20,6 +20,7 @@ public actor LocalLLMEngine {
             eventMask: [.warning, .critical],
             queue: DispatchQueue.global(qos: .utility)
         )
+        self.memoryPressureSource = source
         source.setEventHandler { [weak self] in
             guard let self else { return }
             Task {
@@ -27,12 +28,11 @@ public actor LocalLLMEngine {
             }
         }
         source.resume()
-        self.memoryPressureSource = source
     }
 
     deinit {
         idleUnloadTask?.cancel()
-        memoryPressureSource?.cancel()
+        memoryPressureSource.cancel()
     }
 
     public func isModelLoaded() -> Bool {

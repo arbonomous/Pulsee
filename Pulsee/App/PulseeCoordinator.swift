@@ -685,11 +685,12 @@ public final class PulseeCoordinator: ObservableObject {
                 }
             },
             onCompleted: { [weak self] outcome in
+                guard let self else { return }
                 await MainActor.run {
-                    self?.handleRollupOutcome(outcome)
+                    self.handleRollupOutcome(outcome)
                 }
-                await self?.reloadActivityCards()
-                await self?.reloadTasks()
+                await self.reloadActivityCards()
+                await self.reloadTasks()
             }
         )
     }

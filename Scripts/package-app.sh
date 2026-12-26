@@ -41,12 +41,9 @@ copy_framework() {
     local fw_name="$1"
     local found_fw=""
 
-    while IFS= read -r candidate; do
-        if [[ -d "${candidate}" ]]; then
-            found_fw="${candidate}"
-            break
-        fi
-    done < <(find "${ROOT_DIR}/.build/artifacts" "${BIN_DIR}" -path "*macos*${fw_name}.framework" -maxdepth 6 2>/dev/null || true)
+    if [[ -d "${BIN_DIR}/PackageFrameworks/${fw_name}.framework" ]]; then
+        found_fw="${BIN_DIR}/PackageFrameworks/${fw_name}.framework"
+    fi
 
     if [[ -z "${found_fw}" ]]; then
         while IFS= read -r candidate; do
@@ -54,14 +51,23 @@ copy_framework() {
                 found_fw="${candidate}"
                 break
             fi
-        done < <(find "${ROOT_DIR}/.build/artifacts" "${BIN_DIR}" -name "${fw_name}.framework" -maxdepth 6 2>/dev/null || true)
+        done < <(find "${BIN_DIR}" "${ROOT_DIR}/.build" -type d -maxdepth 10 -path "*macos*${fw_name}.framework" 2>/dev/null || true)
+    fi
+
+    if [[ -z "${found_fw}" ]]; then
+        while IFS= read -r candidate; do
+            if [[ -d "${candidate}" ]]; then
+                found_fw="${candidate}"
+                break
+            fi
+        done < <(find "${BIN_DIR}" "${ROOT_DIR}/.build" -type d -maxdepth 10 -name "${fw_name}.framework" 2>/dev/null || true)
     fi
 
     if [[ -n "${found_fw}" ]]; then
         echo "==> Embedding ${fw_name}.framework from ${found_fw}"
         ditto "${found_fw}" "${FRAMEWORKS_DIR}/${fw_name}.framework"
     else
-        echo "warning: ${fw_name}.framework not found in artifacts; ensure dynamic linkage resolves." >&2
+        echo "warning: ${fw_name}.framework not found in ${BIN_DIR} or .build; ensure dynamic linkage resolves." >&2
     fi
 }
 

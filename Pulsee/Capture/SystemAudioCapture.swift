@@ -53,11 +53,10 @@ public final class SystemAudioCapture: @unchecked Sendable {
             streamContinuation = cont
         }
 
-        stateLock.lock()
-        self.continuation = streamContinuation
-        let onLevel = self.levelHandler
-        let onDiag = self.diagnosticHandler
-        stateLock.unlock()
+        let (onLevel, onDiag): ((@Sendable (Float) -> Void)?, (@Sendable (SystemAudioDiagnostic) -> Void)?) = stateLock.withLock {
+            self.continuation = streamContinuation
+            return (self.levelHandler, self.diagnosticHandler)
+        }
 
         let chunkHandler: @Sendable (AudioChunk) -> Void = { [weak self] chunk in
             self?.emitChunk(chunk)
@@ -77,9 +76,9 @@ public final class SystemAudioCapture: @unchecked Sendable {
             )
             do {
                 try await tapBackend.start()
-                stateLock.lock()
-                self.backend = tapBackend
-                stateLock.unlock()
+                stateLock.withLock {
+                    self.backend = tapBackend
+                }
                 diagHandler(.started(.coreAudioProcessTap))
                 return (stream, .coreAudioProcessTap)
             } catch {
@@ -94,9 +93,9 @@ public final class SystemAudioCapture: @unchecked Sendable {
             onDiagnostic: diagHandler
         )
         try await sckBackend.start()
-        stateLock.lock()
-        self.backend = sckBackend
-        stateLock.unlock()
+        stateLock.withLock {
+            self.backend = sckBackend
+        }
         diagHandler(.started(.screenCaptureKit))
         return (stream, .screenCaptureKit)
     }

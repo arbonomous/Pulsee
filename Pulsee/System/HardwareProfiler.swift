@@ -166,14 +166,36 @@ public struct HardwareSnapshot: Sendable, Equatable {
         @unknown default: return "Unknown"
         }
     }
+
+    public static func == (lhs: HardwareSnapshot, rhs: HardwareSnapshot) -> Bool {
+        lhs.architecture == rhs.architecture &&
+            lhs.cpuBrand == rhs.cpuBrand &&
+            lhs.physicalCores == rhs.physicalCores &&
+            lhs.logicalCores == rhs.logicalCores &&
+            lhs.performanceCores == rhs.performanceCores &&
+            lhs.totalRAMBytes == rhs.totalRAMBytes &&
+            lhs.osVersion.majorVersion == rhs.osVersion.majorVersion &&
+            lhs.osVersion.minorVersion == rhs.osVersion.minorVersion &&
+            lhs.osVersion.patchVersion == rhs.osVersion.patchVersion &&
+            lhs.metalDeviceName == rhs.metalDeviceName &&
+            lhs.hasMetalGPU == rhs.hasMetalGPU &&
+            lhs.availableDiskBytes == rhs.availableDiskBytes &&
+            lhs.isOnBattery == rhs.isOnBattery &&
+            lhs.batteryPercent == rhs.batteryPercent &&
+            lhs.isCharging == rhs.isCharging &&
+            lhs.isLowPowerModeEnabled == rhs.isLowPowerModeEnabled &&
+            lhs.thermalState == rhs.thermalState &&
+            lhs.recommendedTier == rhs.recommendedTier &&
+            lhs.throttleState == rhs.throttleState
+    }
 }
 
 // MARK: - Hardware Profiler
 
 @MainActor
 public final class HardwareProfiler: ObservableObject {
-    public static let minimumDiskFloorBytes: Int64 = 5 * 1024 * 1024 * 1024 // 5 GB
-    public static let defaultDownloadHeadroomBytes: Int64 = 2 * 1024 * 1024 * 1024 // 2 GB
+    nonisolated public static let minimumDiskFloorBytes: Int64 = 5 * 1024 * 1024 * 1024 // 5 GB
+    nonisolated public static let defaultDownloadHeadroomBytes: Int64 = 2 * 1024 * 1024 * 1024 // 2 GB
 
     private enum DefaultsKey {
         static let tierOverride = "pulsee.hardware.tierOverride"
@@ -304,7 +326,7 @@ public final class HardwareProfiler: ObservableObject {
 
     // MARK: - Pure Policy Helpers (Unit-Testable)
 
-    public static func recommendTier(ramBytes: UInt64, architecture: CPUArchitecture) -> ModelTier {
+    nonisolated public static func recommendTier(ramBytes: UInt64, architecture: CPUArchitecture) -> ModelTier {
         if architecture.isIntel {
             return .lite
         }
@@ -319,7 +341,7 @@ public final class HardwareProfiler: ObservableObject {
         }
     }
 
-    public static func evaluateThrottleState(
+    nonisolated public static func evaluateThrottleState(
         isOnBattery: Bool,
         isLowPowerMode: Bool,
         availableDiskBytes: Int64,
@@ -341,7 +363,7 @@ public final class HardwareProfiler: ObservableObject {
         return .normal
     }
 
-    public static func configuration(for tier: ModelTier, hardware: HardwareSnapshot) -> TierConfiguration {
+    nonisolated public static func configuration(for tier: ModelTier, hardware: HardwareSnapshot) -> TierConfiguration {
         let canUseMetal = hardware.hasMetalGPU && !hardware.architecture.isIntel
         let perfCores = max(1, hardware.performanceCores)
         let logicalCores = max(1, hardware.logicalCores)

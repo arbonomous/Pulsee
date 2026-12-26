@@ -20,7 +20,9 @@ public enum DatabaseError: Error, LocalizedError, Sendable {
 /// Local SQLite + FTS5 storage engine stored at `~/Library/Application Support/Pulsee/pulsee.db`.
 /// Raw screenshot images are NEVER stored—only extracted text and lightweight metadata.
 public actor DatabaseManager {
-    private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private static var transientDestructor: sqlite3_destructor_type {
+        unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    }
     private static let schemaVersion: Int32 = 1
 
     private var db: OpaquePointer?
@@ -220,7 +222,6 @@ public actor DatabaseManager {
             path = databaseURL.path
         }
 
-        self.databasePath = path
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
         let status = sqlite3_open_v2(path, &handle, flags, nil)
@@ -229,19 +230,20 @@ public actor DatabaseManager {
             if let handle { sqlite3_close(handle) }
             throw DatabaseError.openFailed(msg)
         }
-        self.db = handle
 
-        try execute("PRAGMA journal_mode = WAL;")
-        try execute("PRAGMA foreign_keys = ON;")
-        try execute("PRAGMA busy_timeout = 5000;")
-        try execute("PRAGMA synchronous = NORMAL;")
-        try runMigrations()
-        try seedDefaultExclusionRulesIfNeeded()
+        do {
+            try Self.bootstrapDatabase(handle: handle, enableWAL: path != ":memory:")
+        } catch {
+            sqlite3_close(handle)
+            throw error
+        }
+
+        self.databasePath = path
+        self.db = handle
     }
 
     public init(inMemory: Bool) throws {
         precondition(inMemory, "Use init(databaseURL:) for file-backed databases.")
-        self.databasePath = ":memory:"
         var handle: OpaquePointer?
         let status = sqlite3_open_v2(":memory:", &handle, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
         guard status == SQLITE_OK, let handle else {
@@ -249,12 +251,16 @@ public actor DatabaseManager {
             if let handle { sqlite3_close(handle) }
             throw DatabaseError.openFailed(msg)
         }
-        self.db = handle
 
-        try execute("PRAGMA foreign_keys = ON;")
-        try execute("PRAGMA busy_timeout = 5000;")
-        try runMigrations()
-        try seedDefaultExclusionRulesIfNeeded()
+        do {
+            try Self.bootstrapDatabase(handle: handle, enableWAL: false)
+        } catch {
+            sqlite3_close(handle)
+            throw error
+        }
+
+        self.databasePath = ":memory:"
+        self.db = handle
     }
 
     deinit {
@@ -272,23 +278,34 @@ public actor DatabaseManager {
 
     // MARK: - Migrations & Seeding
 
-    private func runMigrations() throws {
-        let currentVersion = try queryScalarInt("PRAGMA user_version;")
+    nonisolated private static func bootstrapDatabase(handle: OpaquePointer, enableWAL: Bool) throws {
+        if enableWAL {
+            try execute("PRAGMA journal_mode = WAL;", on: handle)
+            try execute("PRAGMA synchronous = NORMAL;", on: handle)
+        }
+        try execute("PRAGMA foreign_keys = ON;", on: handle)
+        try execute("PRAGMA busy_timeout = 5000;", on: handle)
+        try runMigrations(on: handle)
+        try seedDefaultExclusionRulesIfNeeded(on: handle)
+    }
+
+    nonisolated private static func runMigrations(on handle: OpaquePointer) throws {
+        let currentVersion = try queryScalarInt("PRAGMA user_version;", on: handle)
         if currentVersion < 1 {
-            try execute("BEGIN IMMEDIATE TRANSACTION;")
+            try execute("BEGIN IMMEDIATE TRANSACTION;", on: handle)
             do {
-                try execute(Self.migrationV1SQL)
-                try execute("PRAGMA user_version = \(Self.schemaVersion);")
-                try execute("COMMIT;")
+                try execute(Self.migrationV1SQL, on: handle)
+                try execute("PRAGMA user_version = \(Self.schemaVersion);", on: handle)
+                try execute("COMMIT;", on: handle)
             } catch {
-                try? execute("ROLLBACK;")
+                try? execute("ROLLBACK;", on: handle)
                 throw error
             }
         }
     }
 
-    private func seedDefaultExclusionRulesIfNeeded() throws {
-        let count = try queryScalarInt("SELECT COUNT(*) FROM exclusion_rules;")
+    nonisolated private static func seedDefaultExclusionRulesIfNeeded(on handle: OpaquePointer) throws {
+        let count = try queryScalarInt("SELECT COUNT(*) FROM exclusion_rules;", on: handle)
         guard count == 0 else { return }
 
         let defaults: [(bundleId: String, appName: String, titlePattern: String?)] = [
@@ -301,14 +318,24 @@ public actor DatabaseManager {
             ("*", "Any Browser", "InPrivate")
         ]
 
+        let sql = """
+        INSERT INTO exclusion_rules (id, bundle_id, app_name, window_title_pattern, is_enabled, created_at)
+        VALUES (?, ?, ?, ?, ?, ?);
+        """
         for entry in defaults {
-            let rule = ExclusionRule(
-                bundleId: entry.bundleId,
-                appName: entry.appName,
-                windowTitlePattern: entry.titlePattern,
-                isEnabled: true
-            )
-            try saveExclusionRule(rule)
+            let stmt = try prepare(sql, on: handle)
+            defer { sqlite3_finalize(stmt) }
+            bindTextStatic(stmt, index: 1, value: UUID().uuidString)
+            bindTextStatic(stmt, index: 2, value: entry.bundleId)
+            bindTextStatic(stmt, index: 3, value: entry.appName)
+            if let pattern = entry.titlePattern {
+                bindTextStatic(stmt, index: 4, value: pattern)
+            } else {
+                sqlite3_bind_null(stmt, 4)
+            }
+            sqlite3_bind_int(stmt, 5, 1)
+            sqlite3_bind_double(stmt, 6, Date().timeIntervalSince1970)
+            try stepDone(stmt, on: handle)
         }
     }
 
@@ -953,44 +980,66 @@ public actor DatabaseManager {
 
     // MARK: - Low-Level SQLite Helpers
 
-    private func execute(_ sql: String) throws {
-        guard let db else { throw DatabaseError.openFailed("Database handle is closed.") }
+    nonisolated private static func execute(_ sql: String, on handle: OpaquePointer) throws {
         var errMsg: UnsafeMutablePointer<CChar>?
-        let status = sqlite3_exec(db, sql, nil, nil, &errMsg)
+        let status = sqlite3_exec(handle, sql, nil, nil, &errMsg)
         if status != SQLITE_OK {
-            let msg = errMsg.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(db))
+            let msg = errMsg.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(handle))
             sqlite3_free(errMsg)
             throw DatabaseError.executionFailed(msg)
         }
     }
 
-    private func prepare(_ sql: String) throws -> OpaquePointer {
-        guard let db else { throw DatabaseError.openFailed("Database handle is closed.") }
+    nonisolated private static func prepare(_ sql: String, on handle: OpaquePointer) throws -> OpaquePointer {
         var stmt: OpaquePointer?
-        let status = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        let status = sqlite3_prepare_v2(handle, sql, -1, &stmt, nil)
         guard status == SQLITE_OK, let stmt else {
-            throw DatabaseError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+            throw DatabaseError.prepareFailed(String(cString: sqlite3_errmsg(handle)))
         }
         return stmt
     }
 
-    private func stepDone(_ stmt: OpaquePointer) throws {
+    nonisolated private static func stepDone(_ stmt: OpaquePointer, on handle: OpaquePointer) throws {
         let status = sqlite3_step(stmt)
         guard status == SQLITE_DONE else {
-            let msg = db.map { String(cString: sqlite3_errmsg($0)) } ?? "code \(status)"
+            let msg = String(cString: sqlite3_errmsg(handle))
             throw DatabaseError.stepFailed(msg)
         }
     }
 
-    private func queryScalarInt(_ sql: String) throws -> Int {
-        let stmt = try prepare(sql)
+    nonisolated private static func queryScalarInt(_ sql: String, on handle: OpaquePointer) throws -> Int {
+        let stmt = try prepare(sql, on: handle)
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
         return Int(sqlite3_column_int64(stmt, 0))
     }
 
+    nonisolated private static func bindTextStatic(_ stmt: OpaquePointer, index: Int32, value: String) {
+        sqlite3_bind_text(stmt, index, value, -1, Self.transientDestructor)
+    }
+
+    private func execute(_ sql: String) throws {
+        guard let db else { throw DatabaseError.openFailed("Database handle is closed.") }
+        try Self.execute(sql, on: db)
+    }
+
+    private func prepare(_ sql: String) throws -> OpaquePointer {
+        guard let db else { throw DatabaseError.openFailed("Database handle is closed.") }
+        return try Self.prepare(sql, on: db)
+    }
+
+    private func stepDone(_ stmt: OpaquePointer) throws {
+        guard let db else { throw DatabaseError.openFailed("Database handle is closed.") }
+        try Self.stepDone(stmt, on: db)
+    }
+
+    private func queryScalarInt(_ sql: String) throws -> Int {
+        guard let db else { throw DatabaseError.openFailed("Database handle is closed.") }
+        return try Self.queryScalarInt(sql, on: db)
+    }
+
     private func bindText(_ stmt: OpaquePointer, index: Int32, value: String) {
-        sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT)
+        Self.bindTextStatic(stmt, index: index, value: value)
     }
 
     private func bindOptionalText(_ stmt: OpaquePointer, index: Int32, value: String?) {
