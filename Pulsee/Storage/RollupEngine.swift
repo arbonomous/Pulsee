@@ -74,14 +74,16 @@ public actor RollupEngine {
     public func runRollupNow(context: RollupRunContext, force: Bool) async -> RollupRunOutcome {
         guard !isRunningPass else { return .skippedNoNewEvents }
 
+        var allowLLM = true
         if !force {
             switch context.throttleState {
             case .paused(let reason):
                 return .skippedPaused(reason: reason)
-            case .throttled(let reason):
-                return .skippedThrottled(reason: reason)
+            case .throttled:
+                // Keep Timeline and Tasks fresh with instant heuristics; reserve heavy LLM runs for AC or manual clicks.
+                allowLLM = false
             case .normal:
-                break
+                allowLLM = true
             }
         }
 
@@ -102,7 +104,7 @@ public actor RollupEngine {
             var synthesis: RollupSynthesisResult
             var usedLLM: Bool
 
-            if let modelURL = context.llmModelURL, FileManager.default.fileExists(atPath: modelURL.path) {
+            if allowLLM, let modelURL = context.llmModelURL, FileManager.default.fileExists(atPath: modelURL.path) {
                 let llmResult = try await llmEngine.synthesizeRollup(
                     transcripts: transcripts,
                     screenEvents: screenEvents,
@@ -152,6 +154,19 @@ public actor RollupEngine {
                 cardsCreated += 1
             }
 
+            let defaultSourceRefId: String? = {
+                if let sid = context.activeSessionId {
+                    return "session:\(sid)"
+                }
+                if let primaryApp = synthesis.activityCards.first?.primaryApp {
+                    return "app:\(primaryApp)"
+                }
+                if let app = screenEvents.first?.appName {
+                    return "app:\(app)"
+                }
+                return nil
+            }()
+
             var tasksUpdated = 0
             var existingByLowerTitle: [String: TaskItem] = [:]
             for t in existingTasks {
@@ -170,9 +185,9 @@ public actor RollupEngine {
                 }
             }
 
-            tasksUpdated += try await persistEntries(synthesis.didTasks, bucket: .did, existing: &existingByLowerTitle)
-            tasksUpdated += try await persistEntries(synthesis.doingTasks, bucket: .doing, existing: &existingByLowerTitle)
-            tasksUpdated += try await persistEntries(synthesis.needToDoTasks, bucket: .needToDo, existing: &existingByLowerTitle)
+            tasksUpdated += try await persistEntries(synthesis.didTasks, bucket: .did, sourceRefId: defaultSourceRefId, existing: &existingByLowerTitle)
+            tasksUpdated += try await persistEntries(synthesis.doingTasks, bucket: .doing, sourceRefId: defaultSourceRefId, existing: &existingByLowerTitle)
+            tasksUpdated += try await persistEntries(synthesis.needToDoTasks, bucket: .needToDo, sourceRefId: defaultSourceRefId, existing: &existingByLowerTitle)
 
             // Advance watermark to the newest timestamp across all processed records.
             let latestTimestamps: [Date] =
@@ -295,6 +310,7 @@ public actor RollupEngine {
     private func persistEntries(
         _ entries: [SynthesizedTaskEntry],
         bucket: TaskBucket,
+        sourceRefId: String?,
         existing: inout [String: TaskItem]
     ) async throws -> Int {
         var count = 0
@@ -318,7 +334,8 @@ public actor RollupEngine {
                     details: entry.details,
                     bucket: bucket,
                     priority: entry.priority,
-                    sourceType: .rollup
+                    sourceType: .rollup,
+                    sourceRefId: sourceRefId
                 )
                 try await database.upsertTaskItem(newItem)
                 existing[key] = newItem

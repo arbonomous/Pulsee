@@ -3,10 +3,34 @@ import Combine
 import Foundation
 import UniformTypeIdentifiers
 
+public struct ActivityCardEvidence: Sendable {
+    public let screenEvents: [ScreenEvent]
+    public let transcripts: [TranscriptChunk]
+
+    public init(screenEvents: [ScreenEvent], transcripts: [TranscriptChunk]) {
+        self.screenEvents = screenEvents
+        self.transcripts = transcripts
+    }
+}
+
+public enum TaskDateFilter: String, CaseIterable, Identifiable, Sendable {
+    case today = "Today"
+    case all = "All"
+
+    public var id: String { rawValue }
+}
+
 /// Central @MainActor coordinator wiring HardwareProfiler, PermissionManager, ModelManager,
-/// Capture modules, WhisperEngine, LocalLLMEngine, DatabaseManager, and RollupEngine.
+/// UpdateManager, decoupled Capture modules, WhisperEngine, LocalLLMEngine, DatabaseManager,
+/// RollupEngine, and MeetingPromptPanelController.
 @MainActor
 public final class PulseeCoordinator: ObservableObject {
+    private enum DefaultsKey {
+        static let hasCompletedOnboarding = "pulsee.onboarding.completed"
+        static let autoStartScreenTracking = "pulsee.screenTracking.autoStart"
+        static let meetingDetectionEnabled = "pulsee.meetingDetection.enabled"
+    }
+
     public let hardwareProfiler: HardwareProfiler
     public let permissionManager: PermissionManager
     public let modelManager: ModelManager
@@ -20,12 +44,42 @@ public final class PulseeCoordinator: ObservableObject {
     private let systemAudioCapture = SystemAudioCapture()
     private let micAudioCapture = MicAudioCapture()
     private let screenObserver = ScreenObserver()
+    private let meetingPromptController = MeetingPromptPanelController()
+
+    private let userDefaults: UserDefaults
+
+    // MARK: - Preferences
+
+    @Published public var hasCompletedOnboarding: Bool {
+        didSet { userDefaults.set(hasCompletedOnboarding, forKey: DefaultsKey.hasCompletedOnboarding) }
+    }
+    @Published public var autoStartScreenTracking: Bool {
+        didSet { userDefaults.set(autoStartScreenTracking, forKey: DefaultsKey.autoStartScreenTracking) }
+    }
+    @Published public var meetingDetectionEnabled: Bool {
+        didSet {
+            userDefaults.set(meetingDetectionEnabled, forKey: DefaultsKey.meetingDetectionEnabled)
+            if !meetingDetectionEnabled {
+                detectedMeeting = nil
+                meetingPromptController.hide()
+            }
+        }
+    }
 
     // MARK: - Published UI State
 
     @Published public var selectedMainTab: MainTab = .live
     @Published public var captureMode: CaptureMode = .full
-    @Published public private(set) var isCapturing = false
+
+    // Decoupled capture flags
+    @Published public private(set) var isAudioCapturing = false
+    @Published public private(set) var isScreenTracking = false
+    @Published public private(set) var screenTrackingPausedUntil: Date?
+    @Published public private(set) var detectedMeeting: DetectedMeeting?
+
+    /// Backwards-compatible alias indicating active audio/meeting recording.
+    public var isCapturing: Bool { isAudioCapturing }
+
     @Published public private(set) var activeSession: CaptureSession?
     @Published public private(set) var captureElapsedSeconds: Int = 0
 
@@ -38,11 +92,20 @@ public final class PulseeCoordinator: ObservableObject {
     @Published public private(set) var screenPermissionsMissing = false
     @Published public private(set) var screenObserverDiagnosticMessage: String?
 
+    // Session history inspection
+    @Published public var selectedSessionId: String?
+    @Published public private(set) var viewedSessionTranscripts: [TranscriptChunk] = []
+    @Published public private(set) var viewedSessionScreenEvents: [ScreenEvent] = []
+    @Published public private(set) var viewedSessionScratchpad: [ScratchpadNote] = []
+    @Published public var viewedSessionNotesMarkdown: String = ""
+
     @Published public private(set) var sessions: [CaptureSession] = []
     @Published public private(set) var liveTranscripts: [TranscriptChunk] = []
     @Published public private(set) var scratchpadNotes: [ScratchpadNote] = []
     @Published public private(set) var activityCards: [ActivityCard] = []
+    @Published public private(set) var cardEvidenceById: [String: ActivityCardEvidence] = [:]
     @Published public private(set) var tasks: [TaskItem] = []
+    @Published public var taskDateFilter: TaskDateFilter = .today
     @Published public private(set) var exclusionRules: [ExclusionRule] = []
     @Published public private(set) var databaseSizeBytes: Int64 = 0
 
@@ -63,14 +126,30 @@ public final class PulseeCoordinator: ObservableObject {
     private var micStreamTask: Task<Void, Never>?
     private var systemAudioStreamTask: Task<Void, Never>?
     private var screenStreamTask: Task<Void, Never>?
+    private var screenPauseTimerTask: Task<Void, Never>?
     private var searchDebounceTask: Task<Void, Never>?
+    private var snoozedMeetings: [String: Date] = [:]
     private var cancellables: Set<AnyCancellable> = []
 
-    public init() {
-        let profiler = HardwareProfiler()
+    public init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+
+        self.hasCompletedOnboarding = userDefaults.bool(forKey: DefaultsKey.hasCompletedOnboarding)
+        if userDefaults.object(forKey: DefaultsKey.autoStartScreenTracking) != nil {
+            self.autoStartScreenTracking = userDefaults.bool(forKey: DefaultsKey.autoStartScreenTracking)
+        } else {
+            self.autoStartScreenTracking = true
+        }
+        if userDefaults.object(forKey: DefaultsKey.meetingDetectionEnabled) != nil {
+            self.meetingDetectionEnabled = userDefaults.bool(forKey: DefaultsKey.meetingDetectionEnabled)
+        } else {
+            self.meetingDetectionEnabled = true
+        }
+
+        let profiler = HardwareProfiler(userDefaults: userDefaults)
         let permissions = PermissionManager()
         let models = ModelManager(hardwareProfiler: profiler)
-        let updater = UpdateManager()
+        let updater = UpdateManager(userDefaults: userDefaults)
 
         self.hardwareProfiler = profiler
         self.permissionManager = permissions
@@ -89,6 +168,7 @@ public final class PulseeCoordinator: ObservableObject {
             Task {
                 await self.reloadAllData()
                 await self.startRollupScheduler()
+                self.autoStartScreenTrackingIfEligible()
             }
         } catch {
             statusBannerMessage = "Database error: \(error.localizedDescription)"
@@ -98,6 +178,18 @@ public final class PulseeCoordinator: ObservableObject {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             await self?.updateManager.checkForUpdates(silent: true)
         }
+    }
+
+    // MARK: - Onboarding
+
+    public func completeOnboarding() {
+        hasCompletedOnboarding = true
+        permissionManager.refreshAll()
+        autoStartScreenTrackingIfEligible()
+    }
+
+    public func reopenOnboarding() {
+        hasCompletedOnboarding = false
     }
 
     // MARK: - App Updates
@@ -113,8 +205,8 @@ public final class PulseeCoordinator: ObservableObject {
 
     public func installAppUpdate() {
         Task {
-            if isCapturing {
-                stopCapture()
+            if isAudioCapturing {
+                stopAudioCapture()
             }
             await updateManager.installUpdate { [weak self] in
                 self?.shutdown()
@@ -122,20 +214,139 @@ public final class PulseeCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Capture Lifecycle
+    // MARK: - Passive Screen Tracking Lifecycle (Decoupled from Audio)
 
-    public func toggleCapture() {
-        if isCapturing {
-            stopCapture()
+    public func autoStartScreenTrackingIfEligible() {
+        guard hasCompletedOnboarding,
+              autoStartScreenTracking,
+              !isScreenTracking,
+              screenTrackingPausedUntil == nil,
+              !hardwareProfiler.snapshot.throttleState.isPaused else {
+            return
+        }
+        let hasPermission = permissionManager.accessibilityStatus == .granted
+            || permissionManager.screenRecordingStatus == .granted
+        if hasPermission {
+            startScreenTracking()
+        }
+    }
+
+    public func toggleScreenTracking() {
+        if isScreenTracking {
+            stopScreenTracking()
         } else {
-            Task {
-                await startCapture()
+            resumeScreenTracking()
+        }
+    }
+
+    public func startScreenTracking() {
+        guard !isScreenTracking else { return }
+        guard !hardwareProfiler.snapshot.throttleState.isPaused else {
+            statusBannerMessage = hardwareProfiler.snapshot.throttleState.label
+            return
+        }
+
+        screenPauseTimerTask?.cancel()
+        screenPauseTimerTask = nil
+        screenTrackingPausedUntil = nil
+
+        permissionManager.refreshAll()
+        let axGranted = permissionManager.accessibilityStatus == .granted
+        let srGranted = permissionManager.screenRecordingStatus == .granted
+        screenPermissionsMissing = (!axGranted && !srGranted)
+        if screenPermissionsMissing {
+            screenObserverDiagnosticMessage = "Grant Accessibility or Screen Recording in Settings → Permissions to capture full email & page text (logging app switches only)."
+        } else {
+            screenObserverDiagnosticMessage = nil
+        }
+
+        let cfg = hardwareProfiler.activeConfiguration
+        let isPaused = hardwareProfiler.snapshot.throttleState.isPaused
+        let fastOCR = hardwareProfiler.activeTier == .lite || hardwareProfiler.snapshot.throttleState.isThrottled
+
+        let screenStream = screenObserver.start(
+            intervalSeconds: cfg.screenCaptureIntervalSeconds,
+            fastOCRMode: fastOCR,
+            exclusionRules: exclusionRules
+        )
+        screenObserver.updateConfiguration(
+            intervalSeconds: cfg.screenCaptureIntervalSeconds,
+            fastOCRMode: fastOCR,
+            isPaused: isPaused,
+            exclusionRules: exclusionRules
+        )
+        isScreenTracking = true
+        screenStreamTask?.cancel()
+        screenStreamTask = Task { [weak self] in
+            for await obs in screenStream {
+                await self?.handleScreenObservation(obs)
             }
         }
     }
 
-    public func startCapture() async {
-        guard !isCapturing else { return }
+    public func stopScreenTracking() {
+        screenPauseTimerTask?.cancel()
+        screenPauseTimerTask = nil
+        screenTrackingPausedUntil = nil
+        isScreenTracking = false
+        screenObserver.stop()
+        screenStreamTask?.cancel()
+        screenStreamTask = nil
+        detectedMeeting = nil
+        meetingPromptController.hide()
+    }
+
+    public func pauseScreenTracking(minutes: Int) {
+        let clampedMinutes = max(1, minutes)
+        let resumeAt = Date().addingTimeInterval(TimeInterval(clampedMinutes * 60))
+
+        screenPauseTimerTask?.cancel()
+        screenPauseTimerTask = nil
+        isScreenTracking = false
+        screenObserver.stop()
+        screenStreamTask?.cancel()
+        screenStreamTask = nil
+        screenTrackingPausedUntil = resumeAt
+        detectedMeeting = nil
+        meetingPromptController.hide()
+
+        screenPauseTimerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(clampedMinutes) * 60 * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.resumeScreenTracking()
+            }
+        }
+        statusBannerMessage = "Screen tracking paused for \(clampedMinutes) min."
+    }
+
+    public func resumeScreenTracking() {
+        screenPauseTimerTask?.cancel()
+        screenPauseTimerTask = nil
+        screenTrackingPausedUntil = nil
+        if !isScreenTracking {
+            startScreenTracking()
+        }
+    }
+
+    // MARK: - Active Audio / Meeting Capture Lifecycle
+
+    public func toggleCapture() {
+        toggleAudioCapture()
+    }
+
+    public func toggleAudioCapture() {
+        if isAudioCapturing {
+            stopAudioCapture()
+        } else {
+            Task {
+                await startAudioCapture()
+            }
+        }
+    }
+
+    public func startAudioCapture(title: String? = nil) async {
+        guard !isAudioCapturing else { return }
         guard let database else {
             statusBannerMessage = "Local database is unavailable."
             return
@@ -146,12 +357,16 @@ public final class PulseeCoordinator: ObservableObject {
             return
         }
 
+        detectedMeeting = nil
+        meetingPromptController.hide()
         statusBannerMessage = nil
         permissionManager.refreshAll()
+
+        let effectiveMode: CaptureMode = isScreenTracking ? .full : .audioOnly
         let session = CaptureSession(
             startedAt: Date(),
-            mode: captureMode,
-            title: Self.defaultSessionTitle(mode: captureMode)
+            mode: effectiveMode,
+            title: title ?? Self.defaultSessionTitle(prefix: isScreenTracking ? "Session" : "Audio Note")
         )
 
         do {
@@ -161,11 +376,12 @@ public final class PulseeCoordinator: ObservableObject {
             return
         }
 
+        selectedSessionId = nil
         activeSession = session
         liveTranscripts = []
         streamingNotesMarkdown = ""
         captureElapsedSeconds = 0
-        isCapturing = true
+        isAudioCapturing = true
         startElapsedTimer()
 
         // Start Microphone ("Me") track.
@@ -193,59 +409,21 @@ public final class PulseeCoordinator: ObservableObject {
             statusBannerMessage = "System audio capture unavailable: \(error.localizedDescription)"
         }
 
-        // Start Screen Observer ONLY in full mode (zero screen-recording overhead in audio-only mode).
-        if captureMode == .full {
-            let axGranted = permissionManager.accessibilityStatus == .granted
-            let srGranted = permissionManager.screenRecordingStatus == .granted
-            screenPermissionsMissing = (!axGranted && !srGranted)
-            if screenPermissionsMissing {
-                screenObserverDiagnosticMessage = "Grant Accessibility or Screen Recording in Settings → Permissions to capture full email & page text (logging app switches only)."
-            } else {
-                screenObserverDiagnosticMessage = nil
-            }
-
-            let cfg = hardwareProfiler.activeConfiguration
-            let isPaused = hardwareProfiler.snapshot.throttleState.isPaused
-            let fastOCR = hardwareProfiler.activeTier == .lite || hardwareProfiler.snapshot.throttleState.isThrottled
-            let screenStream = screenObserver.start(
-                intervalSeconds: cfg.screenCaptureIntervalSeconds,
-                fastOCRMode: fastOCR,
-                exclusionRules: exclusionRules
-            )
-            screenObserver.updateConfiguration(
-                intervalSeconds: cfg.screenCaptureIntervalSeconds,
-                fastOCRMode: fastOCR,
-                isPaused: isPaused,
-                exclusionRules: exclusionRules
-            )
-            screenStreamTask = Task { [weak self] in
-                for await obs in screenStream {
-                    await self?.handleScreenObservation(obs, sessionId: session.id)
-                }
-            }
-        } else {
-            screenPermissionsMissing = false
-            screenObserverDiagnosticMessage = nil
-        }
-
         await reloadSessions()
     }
 
-    public func stopCapture() {
-        guard isCapturing else { return }
-        isCapturing = false
+    public func stopAudioCapture() {
+        guard isAudioCapturing else { return }
+        isAudioCapturing = false
         stopElapsedTimer()
 
         micAudioCapture.stop()
         systemAudioCapture.stop()
-        screenObserver.stop()
 
         micStreamTask?.cancel()
         micStreamTask = nil
         systemAudioStreamTask?.cancel()
         systemAudioStreamTask = nil
-        screenStreamTask?.cancel()
-        screenStreamTask = nil
 
         micLevel = 0
         systemAudioLevel = 0
@@ -264,13 +442,22 @@ public final class PulseeCoordinator: ObservableObject {
     }
 
     public func shutdown() {
-        if isCapturing {
-            isCapturing = false
-            stopElapsedTimer()
+        stopElapsedTimer()
+        screenPauseTimerTask?.cancel()
+        screenPauseTimerTask = nil
+        meetingPromptController.hide()
+        detectedMeeting = nil
+
+        if isAudioCapturing {
+            isAudioCapturing = false
             micAudioCapture.stop()
             systemAudioCapture.stop()
+        }
+        if isScreenTracking {
+            isScreenTracking = false
             screenObserver.stop()
         }
+
         micStreamTask?.cancel()
         systemAudioStreamTask?.cancel()
         screenStreamTask?.cancel()
@@ -285,6 +472,69 @@ public final class PulseeCoordinator: ObservableObject {
             await llm.unload()
             await db?.close()
         }
+    }
+
+    // MARK: - Meeting Detection Actions
+
+    public func acceptDetectedMeeting() {
+        guard let meeting = detectedMeeting else { return }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM d, HH:mm"
+        let title = "\(meeting.providerName) Call · \(fmt.string(from: Date()))"
+        detectedMeeting = nil
+        meetingPromptController.hide()
+        Task {
+            await startAudioCapture(title: title)
+        }
+    }
+
+    public func dismissDetectedMeeting() {
+        if let meeting = detectedMeeting {
+            snoozedMeetings[meeting.id] = Date().addingTimeInterval(45 * 60)
+        }
+        detectedMeeting = nil
+        meetingPromptController.hide()
+    }
+
+    // MARK: - Session History
+
+    public func selectSession(_ session: CaptureSession?) async {
+        guard let session else {
+            selectedSessionId = nil
+            viewedSessionTranscripts = []
+            viewedSessionScreenEvents = []
+            viewedSessionScratchpad = []
+            viewedSessionNotesMarkdown = ""
+            return
+        }
+
+        selectedSessionId = session.id
+        viewedSessionNotesMarkdown = session.notesMarkdown
+        guard let database else { return }
+
+        viewedSessionTranscripts = (try? await database.fetchTranscripts(sessionId: session.id, limit: 400)) ?? []
+        viewedSessionScreenEvents = (try? await database.fetchScreenEvents(sessionId: session.id, limit: 100)) ?? []
+        viewedSessionScratchpad = (try? await database.fetchScratchpadNotes(sessionId: session.id, limit: 100)) ?? []
+    }
+
+    public func deleteSession(_ session: CaptureSession) {
+        guard let database else { return }
+        Task {
+            try? await database.deleteSession(id: session.id)
+            if self.selectedSessionId == session.id {
+                await self.selectSession(nil)
+            }
+            if self.activeSession?.id == session.id {
+                self.activeSession = nil
+            }
+            await self.reloadSessions()
+            self.databaseSizeBytes = await database.databaseFileSizeBytes()
+        }
+    }
+
+    public var selectedSession: CaptureSession? {
+        guard let selectedSessionId else { return nil }
+        return sessions.first(where: { $0.id == selectedSessionId })
     }
 
     // MARK: - Audio & Screen Ingestion
@@ -320,12 +570,12 @@ public final class PulseeCoordinator: ObservableObject {
         }
     }
 
-    private func handleScreenObservation(_ observation: ScreenObservation, sessionId: String) async {
+    private func handleScreenObservation(_ observation: ScreenObservation) async {
         guard let database else { return }
         latestScreenContext = observation
 
         let event = ScreenEvent(
-            sessionId: sessionId,
+            sessionId: activeSession?.id,
             appBundleId: observation.appBundleId,
             appName: observation.appName,
             windowTitle: observation.windowTitle,
@@ -346,6 +596,29 @@ public final class PulseeCoordinator: ObservableObject {
         } catch {
             statusBannerMessage = "Failed to save screen context: \(error.localizedDescription)"
         }
+
+        // Meeting detection (runs only when enabled and audio isn't already recording).
+        if meetingDetectionEnabled, !isAudioCapturing {
+            if let meeting = MeetingDetector.detectMeeting(
+                bundleID: observation.appBundleId,
+                appName: observation.appName,
+                windowTitle: observation.windowTitle
+            ) {
+                let isSnoozed = snoozedMeetings[meeting.id].map { $0 > Date() } ?? false
+                if !isSnoozed && detectedMeeting?.id != meeting.id {
+                    detectedMeeting = meeting
+                    meetingPromptController.show(
+                        meeting: meeting,
+                        onRecord: { [weak self] in
+                            self?.acceptDetectedMeeting()
+                        },
+                        onDismiss: { [weak self] in
+                            self?.dismissDetectedMeeting()
+                        }
+                    )
+                }
+            }
+        }
     }
 
     // MARK: - Scratchpad
@@ -354,15 +627,66 @@ public final class PulseeCoordinator: ObservableObject {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let database else { return }
 
-        let note = ScratchpadNote(sessionId: activeSession?.id, content: trimmed, createdAt: Date())
+        let targetSessionId = selectedSessionId ?? activeSession?.id
+        let note = ScratchpadNote(sessionId: targetSessionId, content: trimmed, createdAt: Date())
         Task {
             do {
                 try await database.insertScratchpadNote(note)
                 self.scratchpadNotes.insert(note, at: 0)
+                if self.selectedSessionId == targetSessionId, targetSessionId != nil {
+                    self.viewedSessionScratchpad.insert(note, at: 0)
+                }
                 self.databaseSizeBytes = await database.databaseFileSizeBytes()
             } catch {
                 self.statusBannerMessage = "Could not save note: \(error.localizedDescription)"
             }
+        }
+    }
+
+    // MARK: - Timeline Evidence & Cleanup
+
+    public func loadEvidence(for card: ActivityCard) async {
+        guard let database else { return }
+        let start = card.startedAt.addingTimeInterval(-30)
+        let end = card.endedAt.addingTimeInterval(30)
+        let screen = (try? await database.fetchScreenEvents(from: start, to: end, appName: card.primaryApp, limit: 25)) ?? []
+        let tx = (try? await database.fetchTranscripts(from: start, to: end, limit: 25)) ?? []
+        cardEvidenceById[card.id] = ActivityCardEvidence(screenEvents: screen, transcripts: tx)
+    }
+
+    public func deleteActivityCard(_ card: ActivityCard) {
+        guard let database else { return }
+        Task {
+            try? await database.deleteActivityCard(id: card.id)
+            self.activityCards.removeAll { $0.id == card.id }
+            self.cardEvidenceById.removeValue(forKey: card.id)
+            self.databaseSizeBytes = await database.databaseFileSizeBytes()
+        }
+    }
+
+    public func ignoreApp(bundleId: String, appName: String, purgeExisting: Bool) {
+        guard let database else { return }
+        let cleanedBundle = bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedName = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedBundle.isEmpty || !cleanedName.isEmpty else { return }
+
+        let rule = ExclusionRule(
+            bundleId: cleanedBundle.isEmpty ? "*" : cleanedBundle,
+            appName: cleanedName.isEmpty ? cleanedBundle : cleanedName,
+            windowTitlePattern: nil,
+            isEnabled: true
+        )
+        Task {
+            try? await database.saveExclusionRule(rule)
+            if purgeExisting && !cleanedName.isEmpty {
+                try? await database.deleteScreenEvents(appName: cleanedName)
+                try? await database.deleteActivityCards(primaryApp: cleanedName)
+            }
+            await self.reloadExclusionRules()
+            await self.reloadRecentScreenEvents()
+            await self.reloadActivityCards()
+            self.pushScreenObserverConfig()
+            self.statusBannerMessage = "Ignored \(rule.appName)\(purgeExisting ? " and removed existing entries." : ".")"
         }
     }
 
@@ -383,6 +707,24 @@ public final class PulseeCoordinator: ObservableObject {
             try? await database.upsertTaskItem(item)
             await reloadTasks()
         }
+    }
+
+    public func updateTask(_ item: TaskItem, title: String, details: String, priority: TaskPriority) {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, let database else { return }
+        var updated = item
+        updated.title = trimmedTitle
+        updated.details = details.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.priority = priority
+        updated.updatedAt = Date()
+        Task {
+            try? await database.upsertTaskItem(updated)
+            await reloadTasks()
+        }
+    }
+
+    public func toggleTaskDone(_ item: TaskItem) {
+        moveTask(item, to: item.bucket == .did ? .needToDo : .did)
     }
 
     public func moveTask(_ item: TaskItem, to bucket: TaskBucket) {
@@ -406,6 +748,30 @@ public final class PulseeCoordinator: ObservableObject {
 
     public func tasks(in bucket: TaskBucket) -> [TaskItem] {
         tasks.filter { $0.bucket == bucket }
+    }
+
+    public func filteredTasks(in bucket: TaskBucket) -> [TaskItem] {
+        let bucketItems = tasks.filter { $0.bucket == bucket }
+        if bucket == .did && taskDateFilter == .today {
+            return bucketItems.filter { Calendar.current.isDateInToday($0.updatedAt) }
+        }
+        return bucketItems
+    }
+
+    public func openTaskSource(_ item: TaskItem) {
+        guard let ref = item.sourceRefId, !ref.isEmpty else { return }
+        if ref.hasPrefix("session:") {
+            let sid = String(ref.dropFirst("session:".count))
+            selectedMainTab = .live
+            if let match = sessions.first(where: { $0.id == sid }) {
+                Task { await selectSession(match) }
+            }
+        } else if ref.hasPrefix("app:") {
+            let app = String(ref.dropFirst("app:".count))
+            if !app.isEmpty {
+                searchQuery = app
+            }
+        }
     }
 
     // MARK: - Exclusion Rules
@@ -471,13 +837,19 @@ public final class PulseeCoordinator: ObservableObject {
             return
         }
 
-        guard let session = activeSession ?? sessions.first else {
-            statusBannerMessage = "Start a capture session first to generate meeting notes."
+        let targetSession: CaptureSession? = selectedSession ?? activeSession ?? sessions.first
+        guard let session = targetSession else {
+            statusBannerMessage = "Start a recording session first to generate meeting notes."
             return
         }
 
+        let editingViewedSession = (selectedSessionId == session.id)
         isSynthesizingNotes = true
-        streamingNotesMarkdown = ""
+        if editingViewedSession {
+            viewedSessionNotesMarkdown = ""
+        } else {
+            streamingNotesMarkdown = ""
+        }
         defer { isSynthesizingNotes = false }
 
         do {
@@ -495,12 +867,21 @@ public final class PulseeCoordinator: ObservableObject {
                 modelURL: modelURL,
                 onToken: { [weak self] token in
                     Task { @MainActor in
-                        self?.streamingNotesMarkdown += token
+                        guard let self else { return }
+                        if editingViewedSession {
+                            self.viewedSessionNotesMarkdown += token
+                        } else {
+                            self.streamingNotesMarkdown += token
+                        }
                     }
                 }
             )
 
-            streamingNotesMarkdown = markdown
+            if editingViewedSession {
+                viewedSessionNotesMarkdown = markdown
+            } else {
+                streamingNotesMarkdown = markdown
+            }
             var updatedSession = session
             updatedSession.notesMarkdown = markdown
             try await database.updateSession(updatedSession)
@@ -537,9 +918,9 @@ public final class PulseeCoordinator: ObservableObject {
     // MARK: - Export & Clipboard
 
     public func copyStandupSummary() {
-        let did = tasks(in: .did)
-        let doing = tasks(in: .doing)
-        let needToDo = tasks(in: .needToDo)
+        let did = filteredTasks(in: .did)
+        let doing = filteredTasks(in: .doing)
+        let needToDo = filteredTasks(in: .needToDo)
 
         var lines: [String] = ["## Did"]
         lines.append(contentsOf: did.isEmpty ? ["- (none)"] : did.map { "- \($0.title)" })
@@ -586,8 +967,14 @@ public final class PulseeCoordinator: ObservableObject {
             self.latestScreenContext = nil
             self.scratchpadNotes = []
             self.activityCards = []
+            self.cardEvidenceById = [:]
             self.tasks = []
             self.sessions = []
+            self.selectedSessionId = nil
+            self.viewedSessionTranscripts = []
+            self.viewedSessionScreenEvents = []
+            self.viewedSessionScratchpad = []
+            self.viewedSessionNotesMarkdown = ""
             self.searchResults = []
             self.streamingNotesMarkdown = ""
             self.databaseSizeBytes = await database.databaseFileSizeBytes()
@@ -686,6 +1073,7 @@ public final class PulseeCoordinator: ObservableObject {
                 }
             }
         )
+
         screenObserver.setDiagnosticHandler { [weak self] diag in
             Task { @MainActor in
                 guard let self else { return }
@@ -726,7 +1114,8 @@ public final class PulseeCoordinator: ObservableObject {
                    msg.contains("Settings → Permissions") {
                     self.screenObserverDiagnosticMessage = nil
                 }
-            } else if self.isCapturing && self.captureMode == .full {
+                self.autoStartScreenTrackingIfEligible()
+            } else if self.isScreenTracking {
                 self.screenPermissionsMissing = true
             }
         }
@@ -807,8 +1196,8 @@ public final class PulseeCoordinator: ObservableObject {
                 let engineLabel = usedLLM ? "Local LLM" : "Heuristic"
                 statusBannerMessage = "\(engineLabel) rollup created \(cards) card(s), updated \(tasksUpdated) task(s)."
             }
-        case .skippedThrottled(let reason):
-            statusBannerMessage = "Background rollup paused (\(reason))."
+        case .skippedThrottled:
+            break
         case .skippedPaused(let reason):
             statusBannerMessage = "Background rollup paused (\(reason))."
         case .skippedNoNewEvents:
@@ -822,7 +1211,7 @@ public final class PulseeCoordinator: ObservableObject {
         stopElapsedTimer()
         elapsedTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.isCapturing else { return }
+                guard let self, self.isAudioCapturing else { return }
                 self.captureElapsedSeconds += 1
             }
         }
@@ -833,10 +1222,9 @@ public final class PulseeCoordinator: ObservableObject {
         elapsedTimer = nil
     }
 
-    private static func defaultSessionTitle(mode: CaptureMode) -> String {
+    private static func defaultSessionTitle(prefix: String) -> String {
         let fmt = DateFormatter()
         fmt.dateFormat = "MMM d, HH:mm"
-        let prefix = mode == .audioOnly ? "Audio Note" : "Session"
         return "\(prefix) · \(fmt.string(from: Date()))"
     }
 }

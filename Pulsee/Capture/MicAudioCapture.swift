@@ -18,7 +18,7 @@ public final class MicAudioCapture: @unchecked Sendable {
 
     private var engine = AVAudioEngine()
     private let resampler = AudioResampler()
-    private let accumulator = AudioChunkAccumulator(speaker: .me)
+    private let accumulator = AudioChunkAccumulator(speaker: .me, silenceThresholdDB: -40.0)
 
     private var continuation: AsyncStream<AudioChunk>.Continuation?
     private var levelHandler: (@Sendable (Float) -> Void)?

@@ -729,6 +729,109 @@ public actor DatabaseManager {
         return results
     }
 
+    public func deleteSession(id: String) throws {
+        let stmt = try prepare("DELETE FROM sessions WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, index: 1, value: id)
+        try stepDone(stmt)
+    }
+
+    public func deleteActivityCard(id: String) throws {
+        let stmt = try prepare("DELETE FROM activity_cards WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, index: 1, value: id)
+        try stepDone(stmt)
+    }
+
+    public func deleteScreenEvents(appName: String) throws {
+        let stmt = try prepare("DELETE FROM screen_events WHERE app_name = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, index: 1, value: appName)
+        try stepDone(stmt)
+    }
+
+    public func deleteActivityCards(primaryApp: String) throws {
+        let stmt = try prepare("DELETE FROM activity_cards WHERE primary_app = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, index: 1, value: primaryApp)
+        try stepDone(stmt)
+    }
+
+    public func fetchScreenEvents(from start: Date, to end: Date, appName: String? = nil, limit: Int = 30) throws -> [ScreenEvent] {
+        var sql = """
+        SELECT id, session_id, app_bundle_id, app_name, window_title, display_id, extracted_text, extraction_source, content_hash, captured_at
+        FROM screen_events
+        WHERE captured_at >= ? AND captured_at <= ?
+        """
+        if appName != nil {
+            sql += " AND app_name = ?"
+        }
+        sql += " ORDER BY captured_at ASC LIMIT ?;"
+
+        let stmt = try prepare(sql)
+        defer { sqlite3_finalize(stmt) }
+
+        var idx: Int32 = 1
+        sqlite3_bind_double(stmt, idx, start.timeIntervalSince1970); idx += 1
+        sqlite3_bind_double(stmt, idx, end.timeIntervalSince1970); idx += 1
+        if let appName {
+            bindText(stmt, index: idx, value: appName); idx += 1
+        }
+        sqlite3_bind_int(stmt, idx, Int32(limit))
+
+        var results: [ScreenEvent] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            results.append(
+                ScreenEvent(
+                    id: readText(stmt, index: 0),
+                    sessionId: readOptionalText(stmt, index: 1),
+                    appBundleId: readText(stmt, index: 2),
+                    appName: readText(stmt, index: 3),
+                    windowTitle: readText(stmt, index: 4),
+                    displayId: UInt32(max(0, sqlite3_column_int64(stmt, 5))),
+                    extractedText: readText(stmt, index: 6),
+                    extractionSource: ExtractionSource(rawValue: readText(stmt, index: 7)) ?? .accessibility,
+                    contentHash: readText(stmt, index: 8),
+                    capturedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9))
+                )
+            )
+        }
+        return results
+    }
+
+    public func fetchTranscripts(from start: Date, to end: Date, limit: Int = 30) throws -> [TranscriptChunk] {
+        let sql = """
+        SELECT id, session_id, speaker, text, started_at, ended_at, confidence, model_id
+        FROM transcript_chunks
+        WHERE ended_at >= ? AND started_at <= ?
+        ORDER BY started_at ASC
+        LIMIT ?;
+        """
+        let stmt = try prepare(sql)
+        defer { sqlite3_finalize(stmt) }
+
+        sqlite3_bind_double(stmt, 1, start.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 2, end.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 3, Int32(limit))
+
+        var results: [TranscriptChunk] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            results.append(
+                TranscriptChunk(
+                    id: readText(stmt, index: 0),
+                    sessionId: readText(stmt, index: 1),
+                    speaker: Speaker(rawValue: readText(stmt, index: 2)) ?? .them,
+                    text: readText(stmt, index: 3),
+                    startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4)),
+                    endedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5)),
+                    confidence: Float(sqlite3_column_double(stmt, 6)),
+                    modelId: readText(stmt, index: 7)
+                )
+            )
+        }
+        return results
+    }
+
     // MARK: - Task Items (Did / Doing / Need to Do)
 
     public func upsertTaskItem(_ item: TaskItem) throws {

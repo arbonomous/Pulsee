@@ -37,7 +37,9 @@ struct SettingsView: View {
 // MARK: - Hardware Profile Tab
 
 private struct HardwareSettingsTab: View {
+    @EnvironmentObject private var coordinator: PulseeCoordinator
     @EnvironmentObject private var hardwareProfiler: HardwareProfiler
+    @EnvironmentObject private var permissionManager: PermissionManager
     @EnvironmentObject private var modelManager: ModelManager
 
     var body: some View {
@@ -45,6 +47,27 @@ private struct HardwareSettingsTab: View {
         let cfg = hardwareProfiler.activeConfiguration
 
         Form {
+            Section("Startup & Automation") {
+                Toggle(
+                    "Launch Pulsee at Login",
+                    isOn: Binding(
+                        get: { permissionManager.launchAtLoginEnabled },
+                        set: { permissionManager.setLaunchAtLogin($0) }
+                    )
+                )
+                if let loginErr = permissionManager.launchAtLoginError {
+                    Text(loginErr)
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                }
+                Toggle("Auto-start passive Screen Tracking on launch", isOn: $coordinator.autoStartScreenTracking)
+                Toggle("Prompt to record when a meeting/call is detected", isOn: $coordinator.meetingDetectionEnabled)
+                Button("Re-open Setup Checklist") {
+                    coordinator.reopenOnboarding()
+                }
+                .controlSize(.small)
+            }
+
             Section("Detected Hardware") {
                 LabeledContent("Architecture", value: snap.architecture.displayName)
                 LabeledContent("CPU", value: "\(snap.cpuBrand) (\(snap.physicalCores)P / \(snap.logicalCores)T)")
@@ -145,6 +168,7 @@ private struct HardwareSettingsTab: View {
         .formStyle(.grouped)
         .onAppear {
             hardwareProfiler.refresh()
+            permissionManager.refreshAll()
         }
     }
 }
@@ -602,7 +626,7 @@ private struct UpdatesSettingsTab: View {
                     .disabled(updateManager.repoPath == nil || updateManager.state.isBusy)
                 }
 
-                Text("Updates pull fast-forward changes from origin/main, rebuild and ad-hoc sign Pulsee.app in a staging bundle, then swap and relaunch automatically. After updating, macOS may require toggling Accessibility / Screen Recording off and back on if permissions reset.")
+                Text("Updates pull fast-forward changes from origin/main, rebuild and sign Pulsee.app in a staging bundle (automatically using a persistent \"Pulsee Local Dev\" Keychain certificate when available so macOS keeps permissions across updates), then swap and relaunch automatically.")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

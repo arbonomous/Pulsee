@@ -62,10 +62,23 @@ struct PulseeApp: App {
                 .environmentObject(coordinator.modelManager)
                 .environmentObject(coordinator.updateManager)
         } label: {
-            Image(systemName: coordinator.isCapturing ? "waveform.circle.fill" : "waveform.circle")
+            Image(systemName: menuBarIconName)
                 .symbolRenderingMode(.hierarchical)
         }
         .menuBarExtraStyle(.window)
+    }
+
+    private var menuBarIconName: String {
+        if coordinator.isAudioCapturing {
+            return "waveform.circle.fill"
+        }
+        if coordinator.detectedMeeting != nil {
+            return "mic.circle.fill"
+        }
+        if coordinator.isScreenTracking {
+            return "waveform.circle"
+        }
+        return "pause.circle"
     }
 }
 
@@ -94,7 +107,7 @@ struct OpenSettingsButton<Label: View>: View {
     }
 }
 
-// MARK: - Menu Bar Popover
+// MARK: - Menu Bar Daily Mini-Dashboard
 
 struct MenuBarPopoverView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
@@ -104,24 +117,54 @@ struct MenuBarPopoverView: View {
 
     @State private var scratchpadDraft = ""
 
+    private var topActiveTasks: [TaskItem] {
+        let doing = coordinator.tasks(in: .doing)
+        let needToDo = coordinator.tasks(in: .needToDo)
+        return Array((doing + needToDo).prefix(4))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             // Header
             HStack {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(coordinator.isCapturing ? Color.red : Color.secondary.opacity(0.5))
+                        .fill(statusDotColor)
                         .frame(width: 8, height: 8)
                     Text("Pulsee")
                         .font(.headline)
                 }
                 Spacer()
-                Text(coordinator.isCapturing ? formattedDuration(coordinator.captureElapsedSeconds) : hardwareProfiler.activeTier.displayName)
+                Text(statusBadgeText)
                     .font(.caption.monospacedDigit())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.15))
                     .clipShape(Capsule())
+            }
+
+            if let meeting = coordinator.detectedMeeting, !coordinator.isAudioCapturing {
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.circle.fill")
+                        .foregroundColor(.green)
+                    Text("Call in \(meeting.providerName)")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button("Record") {
+                        coordinator.acceptDetectedMeeting()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.mini)
+                    Button("Dismiss") {
+                        coordinator.dismissDetectedMeeting()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(8)
+                .background(Color.green.opacity(0.14))
+                .cornerRadius(8)
             }
 
             if hardwareProfiler.snapshot.throttleState != .normal {
@@ -138,14 +181,14 @@ struct MenuBarPopoverView: View {
                 .cornerRadius(6)
             }
 
-            // Capture Controls
+            // Decoupled Audio & Screen Controls
             VStack(spacing: 8) {
                 Button {
-                    coordinator.toggleCapture()
+                    coordinator.toggleAudioCapture()
                 } label: {
                     HStack {
-                        Image(systemName: coordinator.isCapturing ? "stop.circle.fill" : "record.circle")
-                        Text(coordinator.isCapturing ? "Stop Capture" : "Start Capture")
+                        Image(systemName: coordinator.isAudioCapturing ? "stop.circle.fill" : "mic.fill")
+                        Text(coordinator.isAudioCapturing ? "Stop Audio (\(formattedDuration(coordinator.captureElapsedSeconds)))" : "Record Audio")
                             .fontWeight(.semibold)
                         Spacer()
                     }
@@ -153,18 +196,37 @@ struct MenuBarPopoverView: View {
                 }
                 .controlSize(.large)
                 .buttonStyle(.borderedProminent)
-                .tint(coordinator.isCapturing ? .red : .accentColor)
+                .tint(coordinator.isAudioCapturing ? .red : .accentColor)
 
-                Picker("Mode", selection: $coordinator.captureMode) {
-                    ForEach(CaptureMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
+                HStack(spacing: 6) {
+                    Button {
+                        coordinator.toggleScreenTracking()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: coordinator.isScreenTracking ? "eye" : "eye.slash")
+                            Text(coordinator.isScreenTracking ? "Watching Screen" : (coordinator.screenTrackingPausedUntil != nil ? "Paused" : "Watch Screen"))
+                                .font(.caption.weight(.medium))
+                        }
+                        .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.bordered)
+                    .tint(coordinator.isScreenTracking ? .green : nil)
+
+                    Menu {
+                        Button("Pause 15 min") { coordinator.pauseScreenTracking(minutes: 15) }
+                        Button("Pause 1 hour") { coordinator.pauseScreenTracking(minutes: 60) }
+                        Divider()
+                        Button("Turn Off") { coordinator.stopScreenTracking() }
+                    } label: {
+                        Image(systemName: "pause.circle")
+                    }
+                    .menuStyle(.borderedButton)
+                    .frame(width: 34)
+                    .help("Temporarily pause screen tracking")
                 }
-                .pickerStyle(.segmented)
-                .disabled(coordinator.isCapturing)
             }
 
-            if coordinator.isCapturing {
+            if coordinator.isAudioCapturing {
                 VStack(spacing: 6) {
                     AudioMeterRow(label: "Me", level: coordinator.micLevel, color: .accentColor)
                     AudioMeterRow(label: "Them", level: coordinator.systemAudioLevel, color: .green)
@@ -172,6 +234,63 @@ struct MenuBarPopoverView: View {
                 .padding(8)
                 .background(Color.secondary.opacity(0.08))
                 .cornerRadius(8)
+            }
+
+            if coordinator.isScreenTracking, let ctx = coordinator.latestScreenContext {
+                HStack(spacing: 6) {
+                    Image(systemName: ctx.extractionSource.systemImage)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Text("Now watching: \(ctx.appName) — \(ctx.windowTitle)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(Color.secondary.opacity(0.07))
+                .cornerRadius(6)
+            }
+
+            // Active Tasks Quick Check-Off
+            if !topActiveTasks.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("Active Tasks")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button("View Board") {
+                            coordinator.selectedMainTab = .tasks
+                            openWindow(id: "main")
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
+                        .font(.caption2)
+                        .buttonStyle(.borderless)
+                    }
+
+                    ForEach(topActiveTasks) { item in
+                        HStack(spacing: 6) {
+                            Button {
+                                coordinator.toggleTaskDone(item)
+                            } label: {
+                                Image(systemName: "circle")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            Text(item.title)
+                                .font(.caption)
+                                .lineLimit(1)
+                            Spacer()
+                            Text(item.bucket.displayName)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
             }
 
             Divider()
@@ -214,13 +333,12 @@ struct MenuBarPopoverView: View {
 
             // Navigation Actions
             VStack(alignment: .leading, spacing: 4) {
-                MenuActionRow(title: "Open Timeline", systemImage: "timeline.selection") {
-                    coordinator.selectedMainTab = .timeline
+                MenuActionRow(title: "Open Pulsee", systemImage: "macwindow") {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
-                MenuActionRow(title: "Open Did / Doing / Need to Do", systemImage: "checklist") {
-                    coordinator.selectedMainTab = .tasks
+                MenuActionRow(title: "Open Timeline", systemImage: "timeline.selection") {
+                    coordinator.selectedMainTab = .timeline
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
@@ -256,7 +374,27 @@ struct MenuBarPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 310)
+        .frame(width: 340)
+    }
+
+    private var statusDotColor: Color {
+        if coordinator.isAudioCapturing { return .red }
+        if coordinator.isScreenTracking { return .green }
+        if coordinator.screenTrackingPausedUntil != nil { return .orange }
+        return .secondary.opacity(0.5)
+    }
+
+    private var statusBadgeText: String {
+        if coordinator.isAudioCapturing {
+            return formattedDuration(coordinator.captureElapsedSeconds)
+        }
+        if coordinator.isScreenTracking {
+            return "Watching"
+        }
+        if coordinator.screenTrackingPausedUntil != nil {
+            return "Paused"
+        }
+        return hardwareProfiler.activeTier.displayName
     }
 
     @ViewBuilder

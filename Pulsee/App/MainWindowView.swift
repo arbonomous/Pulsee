@@ -10,8 +10,18 @@ struct MainWindowView: View {
     @State private var dismissedUpdateCommit: String?
 
     var body: some View {
+        Group {
+            if !coordinator.hasCompletedOnboarding {
+                OnboardingView()
+            } else {
+                mainWorkspace
+            }
+        }
+    }
+
+    private var mainWorkspace: some View {
         VStack(spacing: 0) {
-            // Top Status & Onboarding Banners
+            // Top Status & Action Banners
             if case .updating(let stage) = updateManager.state {
                 UpdateProgressBannerView(stage: stage)
             } else if case .updateAvailable(let info) = updateManager.state,
@@ -25,6 +35,14 @@ struct MainWindowView: View {
                 StatusMessageBanner(message: "Update: \(msg)") {
                     updateManager.clearError()
                 }
+            }
+
+            if let meeting = coordinator.detectedMeeting, !coordinator.isAudioCapturing {
+                DetectedMeetingBannerView(
+                    meeting: meeting,
+                    onRecord: { coordinator.acceptDetectedMeeting() },
+                    onDismiss: { coordinator.dismissDetectedMeeting() }
+                )
             }
 
             if !modelManager.areSelectedModelsReady {
@@ -41,8 +59,8 @@ struct MainWindowView: View {
                 }
             }
 
-            // Tab Header Bar
-            HStack(spacing: 12) {
+            // Tab Header Bar with Decoupled Screen Tracking & Audio Controls
+            HStack(spacing: 10) {
                 Picker("Section", selection: $coordinator.selectedMainTab) {
                     ForEach(MainTab.allCases) { tab in
                         Label(tab.rawValue, systemImage: tab.systemImage)
@@ -50,22 +68,13 @@ struct MainWindowView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 420)
+                .frame(maxWidth: 380)
 
                 Spacer()
 
+                screenTrackingMenuButton
+                audioCaptureButton
                 updateHeaderButton
-
-                Button {
-                    coordinator.toggleCapture()
-                } label: {
-                    Label(
-                        coordinator.isCapturing ? "Stop Capture" : "Start Capture",
-                        systemImage: coordinator.isCapturing ? "stop.circle.fill" : "record.circle"
-                    )
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(coordinator.isCapturing ? .red : .accentColor)
 
                 OpenSettingsButton {
                     Image(systemName: "gearshape")
@@ -119,6 +128,75 @@ struct MainWindowView: View {
         }
     }
 
+    private var screenTrackingMenuButton: some View {
+        let isPaused = coordinator.screenTrackingPausedUntil != nil
+        let labelTitle: String
+        let iconName: String
+        let tintColor: Color
+
+        if coordinator.isScreenTracking {
+            labelTitle = "Watching"
+            iconName = "eye"
+            tintColor = .green
+        } else if isPaused {
+            labelTitle = "Paused"
+            iconName = "pause.circle"
+            tintColor = .orange
+        } else {
+            labelTitle = "Screen Off"
+            iconName = "eye.slash"
+            tintColor = .secondary
+        }
+
+        return Menu {
+            if coordinator.isScreenTracking {
+                Button("Pause 15 minutes") {
+                    coordinator.pauseScreenTracking(minutes: 15)
+                }
+                Button("Pause 1 hour") {
+                    coordinator.pauseScreenTracking(minutes: 60)
+                }
+                Divider()
+                Button("Turn Screen Tracking Off") {
+                    coordinator.stopScreenTracking()
+                }
+            } else {
+                Button("Start Watching Screen") {
+                    coordinator.resumeScreenTracking()
+                }
+                if isPaused {
+                    Button("Turn Screen Tracking Off") {
+                        coordinator.stopScreenTracking()
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: iconName)
+                Text(labelTitle)
+            }
+            .foregroundColor(tintColor)
+        }
+        .menuStyle(.borderedButton)
+        .fixedSize()
+        .help("Passive screen tracking controls (independent of microphone recording)")
+    }
+
+    private var audioCaptureButton: some View {
+        Button {
+            coordinator.toggleAudioCapture()
+        } label: {
+            if coordinator.isAudioCapturing {
+                Label("Stop · \(formattedDuration(coordinator.captureElapsedSeconds))", systemImage: "stop.circle.fill")
+            } else {
+                Label("Record Audio", systemImage: "mic.fill")
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(coordinator.isAudioCapturing ? .red : .accentColor)
+        .help("Toggle dual-track microphone (\"Me\") and meeting audio (\"Them\") recording")
+    }
+
     @ViewBuilder
     private var updateHeaderButton: some View {
         switch updateManager.state {
@@ -156,15 +234,52 @@ struct MainWindowView: View {
             Button {
                 coordinator.checkForAppUpdates()
             } label: {
-                Label("Update", systemImage: "arrow.triangle.2.circlepath")
+                Image(systemName: "arrow.triangle.2.circlepath")
             }
             .buttonStyle(.bordered)
             .help("Check GitHub for the latest Pulsee build and update in place")
         }
     }
+
+    private func formattedDuration(_ totalSeconds: Int) -> String {
+        let mins = totalSeconds / 60
+        let secs = totalSeconds % 60
+        return String(format: "%02d:%02d", mins, secs)
+    }
 }
 
 // MARK: - Banners
+
+private struct DetectedMeetingBannerView: View {
+    let meeting: DetectedMeeting
+    let onRecord: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "mic.circle.fill")
+                .font(.title3)
+                .foregroundColor(.green)
+            Text("Call detected in \(meeting.providerName) — record \"Me\" + \"Them\" locally?")
+                .font(.caption.weight(.medium))
+            Spacer()
+            Button("Record") {
+                onRecord()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .controlSize(.small)
+            Button("Dismiss") {
+                onDismiss()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .background(Color.green.opacity(0.14))
+    }
+}
 
 private struct UpdateProgressBannerView: View {
     let stage: String
@@ -289,7 +404,9 @@ private struct ThrottleWarningBanner: View {
             Text(state.label)
                 .font(.caption.weight(.medium))
             Spacer()
-            Text(state.isPaused ? "Background capture & rollups paused." : "Background OCR & rollups throttled.")
+            Text(state.isPaused
+                 ? "Background capture & rollups paused."
+                 : "Fast heuristic rollups active; local LLM waits for AC power or manual click.")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -350,7 +467,7 @@ struct EmptyStateView: View {
     }
 }
 
-// MARK: - Tab 1: Live / Notes
+// MARK: - Tab 1: Live / Notes with Collapsible Sessions Sidebar
 
 private enum LiveFeedSegment: String, CaseIterable, Identifiable {
     case transcript
@@ -364,39 +481,82 @@ private struct LiveAndNotesView: View {
     @EnvironmentObject private var permissionManager: PermissionManager
     @State private var scratchpadDraft = ""
     @State private var selectedFeed: LiveFeedSegment = .transcript
+    @State private var showSessionsSidebar = true
+
+    private var isViewingHistory: Bool {
+        coordinator.selectedSessionId != nil
+    }
+
+    private var displayedTranscripts: [TranscriptChunk] {
+        isViewingHistory ? coordinator.viewedSessionTranscripts : coordinator.liveTranscripts
+    }
+
+    private var displayedScreenEvents: [ScreenEvent] {
+        isViewingHistory ? coordinator.viewedSessionScreenEvents : coordinator.recentScreenEvents
+    }
+
+    private var displayedScratchpad: [ScratchpadNote] {
+        isViewingHistory ? coordinator.viewedSessionScratchpad : coordinator.scratchpadNotes
+    }
+
+    private var displayedNotesMarkdown: String {
+        isViewingHistory ? coordinator.viewedSessionNotesMarkdown : coordinator.streamingNotesMarkdown
+    }
 
     var body: some View {
         HSplitView {
-            // Left Pane: Live Dual-Track Transcript, Screen Activity & Capture Telemetry
+            // Optional Left Sidebar: Past Sessions History
+            if showSessionsSidebar {
+                SessionsSidebarView()
+                    .frame(minWidth: 185, idealWidth: 210, maxWidth: 260)
+            }
+
+            // Center Pane: Transcripts / Screen Activity Feed
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Live Feed")
-                            .font(.headline)
-                        HStack(spacing: 8) {
-                            Text("Mic: \(coordinator.activeMicName)")
-                            if let backend = coordinator.activeSystemAudioBackend {
-                                Text("· System: \(backend.rawValue)")
-                            }
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            showSessionsSidebar.toggle()
                         }
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Toggle Sessions sidebar")
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let viewed = coordinator.selectedSession {
+                            HStack(spacing: 6) {
+                                Text(viewed.title)
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                Button("Back to Live") {
+                                    Task { await coordinator.selectSession(nil) }
+                                }
+                                .controlSize(.mini)
+                            }
+                            Text(viewed.startedAt, style: .date)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        } else {
+                            Text("Live Feed")
+                                .font(.headline)
+                            HStack(spacing: 8) {
+                                Text("Mic: \(coordinator.activeMicName)")
+                                if let backend = coordinator.activeSystemAudioBackend {
+                                    Text("· System: \(backend.rawValue)")
+                                }
+                            }
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        }
                     }
 
                     Spacer()
-
-                    Picker("Mode", selection: $coordinator.captureMode) {
-                        ForEach(CaptureMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(width: 168)
-                    .disabled(coordinator.isCapturing)
                 }
                 .padding(12)
 
-                if coordinator.isCapturing {
+                if !isViewingHistory && coordinator.isAudioCapturing {
                     HStack(spacing: 16) {
                         AudioMeterRow(label: "Me", level: coordinator.micLevel, color: .accentColor)
                         AudioMeterRow(label: "Them", level: coordinator.systemAudioLevel, color: .green)
@@ -405,8 +565,8 @@ private struct LiveAndNotesView: View {
                     .padding(.bottom, 8)
                 }
 
-                // Screen Awareness Status & Permission Callout
-                if coordinator.captureMode == .full || coordinator.latestScreenContext != nil || !coordinator.recentScreenEvents.isEmpty {
+                // Screen Awareness Status & Permission Callout (Live view)
+                if !isViewingHistory && (coordinator.isScreenTracking || coordinator.latestScreenContext != nil || coordinator.screenPermissionsMissing) {
                     VStack(alignment: .leading, spacing: 6) {
                         if coordinator.screenPermissionsMissing {
                             HStack(alignment: .top, spacing: 8) {
@@ -474,9 +634,9 @@ private struct LiveAndNotesView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
                             .background(Color.secondary.opacity(0.08))
-                        } else if coordinator.isCapturing && coordinator.captureMode == .full {
+                        } else if coordinator.isScreenTracking {
                             HStack(spacing: 6) {
-                                Image(systemName: "macwindow")
+                                Image(systemName: "eye")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                                 Text("Screen watcher active — switch to another app (e.g. Mail, Chrome) to capture context")
@@ -495,8 +655,8 @@ private struct LiveAndNotesView: View {
                 // Feed Switcher: Transcript vs Screen Activity
                 HStack {
                     Picker("Feed", selection: $selectedFeed) {
-                        Text("Transcript (\(coordinator.liveTranscripts.count))").tag(LiveFeedSegment.transcript)
-                        Text("Screen Activity (\(coordinator.recentScreenEvents.count))").tag(LiveFeedSegment.screen)
+                        Text("Transcript (\(displayedTranscripts.count))").tag(LiveFeedSegment.transcript)
+                        Text("Screen Activity (\(displayedScreenEvents.count))").tag(LiveFeedSegment.screen)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -507,16 +667,20 @@ private struct LiveAndNotesView: View {
                 Divider()
 
                 if selectedFeed == .screen {
-                    if coordinator.recentScreenEvents.isEmpty {
+                    if displayedScreenEvents.isEmpty {
                         EmptyStateView(
                             systemImage: "macwindow",
-                            title: coordinator.isCapturing ? "Waiting for app switch…" : "No screen activity logged yet",
-                            message: "Switch to Mail, Chrome, Xcode, or another app while Audio + Screen capture is active to inspect captured context here."
+                            title: isViewingHistory
+                                ? "No screen activity recorded in this session"
+                                : (coordinator.isScreenTracking ? "Waiting for app switch…" : "Screen tracking is off"),
+                            message: isViewingHistory
+                                ? "Switch back to Live to see passive daily screen context."
+                                : "Toggle Watching on in the top bar and switch to Mail, Chrome, Xcode, or another app."
                         )
                     } else {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 8) {
-                                ForEach(coordinator.recentScreenEvents) { event in
+                                ForEach(displayedScreenEvents) { event in
                                     ScreenEventRowView(event: event)
                                 }
                             }
@@ -524,25 +688,29 @@ private struct LiveAndNotesView: View {
                         }
                     }
                 } else {
-                    if coordinator.liveTranscripts.isEmpty {
+                    if displayedTranscripts.isEmpty {
                         EmptyStateView(
                             systemImage: "waveform",
-                            title: coordinator.isCapturing ? "Listening locally…" : "No live transcript yet",
-                            message: "Start Capture to record dual-track microphone (\"Me\") and meeting audio (\"Them\") entirely on-device."
+                            title: isViewingHistory
+                                ? "No transcript in this session"
+                                : (coordinator.isAudioCapturing ? "Listening locally…" : "No live transcript yet"),
+                            message: isViewingHistory
+                                ? "Select another session from the sidebar or switch back to Live."
+                                : "Click Record Audio to transcribe microphone (\"Me\") and meeting audio (\"Them\") on-device. Passive screen tracking runs separately."
                         )
                     } else {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 10) {
-                                    ForEach(coordinator.liveTranscripts) { chunk in
+                                    ForEach(displayedTranscripts) { chunk in
                                         TranscriptRowView(chunk: chunk)
                                             .id(chunk.id)
                                     }
                                 }
                                 .padding(12)
                             }
-                            .onChange(of: coordinator.liveTranscripts.count) { _ in
-                                if let lastId = coordinator.liveTranscripts.last?.id {
+                            .onChange(of: displayedTranscripts.count) { _ in
+                                if !isViewingHistory, let lastId = displayedTranscripts.last?.id {
                                     withAnimation {
                                         proxy.scrollTo(lastId, anchor: .bottom)
                                     }
@@ -552,7 +720,7 @@ private struct LiveAndNotesView: View {
                     }
                 }
             }
-            .frame(minWidth: 360)
+            .frame(minWidth: 340)
 
             // Right Pane: Scratchpad + AI Meeting Notes
             VStack(alignment: .leading, spacing: 0) {
@@ -574,10 +742,10 @@ private struct LiveAndNotesView: View {
                         .disabled(scratchpadDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
-                    if !coordinator.scratchpadNotes.isEmpty {
+                    if !displayedScratchpad.isEmpty {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 6) {
-                                ForEach(coordinator.scratchpadNotes.prefix(15)) { note in
+                                ForEach(displayedScratchpad.prefix(15)) { note in
                                     HStack(alignment: .top, spacing: 8) {
                                         Text(note.createdAt, style: .time)
                                             .font(.caption2.monospacedDigit())
@@ -602,7 +770,7 @@ private struct LiveAndNotesView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Structured Meeting Notes")
+                        Text(isViewingHistory ? "Session Notes" : "Structured Meeting Notes")
                             .font(.headline)
                         Spacer()
                         Button {
@@ -622,15 +790,15 @@ private struct LiveAndNotesView: View {
                         .controlSize(.small)
                     }
 
-                    if coordinator.streamingNotesMarkdown.isEmpty {
+                    if displayedNotesMarkdown.isEmpty {
                         EmptyStateView(
                             systemImage: "note.text",
                             title: "Ready to synthesize",
-                            message: "Click Generate Notes to summarize the current or latest session using your local GGUF model."
+                            message: "Click Generate Notes to summarize this session using your local GGUF model."
                         )
                     } else {
                         ScrollView {
-                            Text(coordinator.streamingNotesMarkdown)
+                            Text(displayedNotesMarkdown)
                                 .font(.body)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -642,8 +810,94 @@ private struct LiveAndNotesView: View {
                 }
                 .padding(12)
             }
-            .frame(minWidth: 360)
+            .frame(minWidth: 320)
         }
+    }
+}
+
+private struct SessionsSidebarView: View {
+    @EnvironmentObject private var coordinator: PulseeCoordinator
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Sessions")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(coordinator.sessions.count)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Divider()
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    // Live / Today row
+                    Button {
+                        Task { await coordinator.selectSession(nil) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(coordinator.isAudioCapturing ? Color.red : (coordinator.isScreenTracking ? Color.green : Color.secondary.opacity(0.4)))
+                                .frame(width: 7, height: 7)
+                            Text("Live / Today")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(coordinator.selectedSessionId == nil ? Color.accentColor.opacity(0.16) : Color.clear)
+                        .cornerRadius(6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if coordinator.sessions.isEmpty {
+                        Text("Recorded calls & voice notes will appear here.")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .padding(8)
+                    } else {
+                        ForEach(coordinator.sessions) { session in
+                            Button {
+                                Task { await coordinator.selectSession(session) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(session.title)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    HStack(spacing: 4) {
+                                        Text(session.startedAt, style: .date)
+                                        Text("·")
+                                        Text(session.startedAt, style: .time)
+                                    }
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(coordinator.selectedSessionId == session.id ? Color.accentColor.opacity(0.16) : Color.clear)
+                                .cornerRadius(6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("Delete Session", role: .destructive) {
+                                    coordinator.deleteSession(session)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(8)
+            }
+        }
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.45))
     }
 }
 
@@ -675,6 +929,7 @@ private struct TranscriptRowView: View {
 }
 
 private struct ScreenEventRowView: View {
+    @EnvironmentObject private var coordinator: PulseeCoordinator
     let event: ScreenEvent
 
     private var badgeColor: Color {
@@ -708,6 +963,25 @@ private struct ScreenEventRowView: View {
                 Text(event.capturedAt, style: .time)
                     .font(.caption2.monospacedDigit())
                     .foregroundColor(.secondary)
+
+                Menu {
+                    Button {
+                        coordinator.ignoreApp(bundleId: event.appBundleId, appName: event.appName, purgeExisting: false)
+                    } label: {
+                        Label("Ignore \"\(event.appName)\"", systemImage: "hand.raised")
+                    }
+                    Button(role: .destructive) {
+                        coordinator.ignoreApp(bundleId: event.appBundleId, appName: event.appName, purgeExisting: true)
+                    } label: {
+                        Label("Ignore & Delete Past Entries", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .frame(width: 20)
             }
 
             Text(event.extractedText)
@@ -726,7 +1000,7 @@ private struct ScreenEventRowView: View {
     }
 }
 
-// MARK: - Tab 2: Timeline (Activity Cards)
+// MARK: - Tab 2: Timeline (Expandable Activity Cards)
 
 private struct TimelineView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
@@ -774,9 +1048,9 @@ private struct TimelineView: View {
             if coordinator.activityCards.isEmpty {
                 let pendingMessage: String = {
                     if !coordinator.recentScreenEvents.isEmpty || !coordinator.liveTranscripts.isEmpty {
-                        return "\(coordinator.recentScreenEvents.count) screen event(s) and \(coordinator.liveTranscripts.count) transcript(s) captured. Click Run Rollup Now to synthesize Activity Cards (automatic rollups pause in Low Power Mode)."
+                        return "\(coordinator.recentScreenEvents.count) screen event(s) and \(coordinator.liveTranscripts.count) transcript(s) captured. Click Run Rollup Now to synthesize Activity Cards immediately."
                     }
-                    return "Capture audio or screen context, or click Run Rollup Now to synthesize Activity Cards locally."
+                    return "Watch your screen or record a call, then click Run Rollup Now to synthesize Activity Cards locally."
                 }()
                 EmptyStateView(
                     systemImage: "timeline.selection",
@@ -798,11 +1072,28 @@ private struct TimelineView: View {
 }
 
 private struct ActivityCardRowView: View {
+    @EnvironmentObject private var coordinator: PulseeCoordinator
     let card: ActivityCard
+    @State private var isExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isExpanded.toggle()
+                    }
+                    if isExpanded {
+                        Task { await coordinator.loadEvidence(for: card) }
+                    }
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 14)
+                }
+                .buttonStyle(.plain)
+
                 Label(card.category.displayName, systemImage: card.category.systemImage)
                     .font(.caption.weight(.medium))
                     .foregroundColor(.accentColor)
@@ -824,6 +1115,26 @@ private struct ActivityCardRowView: View {
                 }
                 .font(.caption.monospacedDigit())
                 .foregroundColor(.secondary)
+
+                Menu {
+                    Button {
+                        coordinator.ignoreApp(bundleId: "", appName: card.primaryApp, purgeExisting: true)
+                    } label: {
+                        Label("Ignore \"\(card.primaryApp)\" & Remove Cards", systemImage: "hand.raised")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        coordinator.deleteActivityCard(card)
+                    } label: {
+                        Label("Delete Card", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .frame(width: 22)
             }
 
             Text(card.title)
@@ -834,11 +1145,16 @@ private struct ActivityCardRowView: View {
                 .foregroundColor(.secondary)
                 .textSelection(.enabled)
 
-            HStack {
-                Text("\(card.sourceCount) signal(s)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                Spacer()
+            if isExpanded {
+                Divider()
+                evidenceSection
+            } else {
+                HStack {
+                    Text("\(card.sourceCount) signal(s) · Click arrow to inspect")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
             }
         }
         .padding(14)
@@ -849,9 +1165,74 @@ private struct ActivityCardRowView: View {
                 .stroke(Color.secondary.opacity(0.15), lineWidth: 1)
         )
     }
+
+    @ViewBuilder
+    private var evidenceSection: some View {
+        if let evidence = coordinator.cardEvidenceById[card.id] {
+            if evidence.screenEvents.isEmpty && evidence.transcripts.isEmpty {
+                Text("No underlying screen snippets or transcripts found for this time window.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !evidence.screenEvents.isEmpty {
+                        Text("Screen Context (\(evidence.screenEvents.count))")
+                            .font(.caption.weight(.semibold))
+                        ForEach(evidence.screenEvents.prefix(6)) { event in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(event.windowTitle)
+                                        .font(.caption2.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(event.capturedAt, style: .time)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundColor(.secondary)
+                                }
+                                Text(event.extractedText)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                                    .textSelection(.enabled)
+                            }
+                            .padding(6)
+                            .background(Color.secondary.opacity(0.06))
+                            .cornerRadius(6)
+                        }
+                    }
+
+                    if !evidence.transcripts.isEmpty {
+                        Text("Transcript Snippets (\(evidence.transcripts.count))")
+                            .font(.caption.weight(.semibold))
+                        ForEach(evidence.transcripts.prefix(6)) { chunk in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(chunk.speaker.displayName)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(chunk.speaker == .me ? .accentColor : .green)
+                                Text(chunk.text)
+                                    .font(.caption2)
+                                    .textSelection(.enabled)
+                                Spacer()
+                            }
+                            .padding(6)
+                            .background(Color.secondary.opacity(0.06))
+                            .cornerRadius(6)
+                        }
+                    }
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                ProgressView().scaleEffect(0.55)
+                Text("Loading evidence…")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
 }
 
-// MARK: - Tab 3: Tasks (Did / Doing / Need to Do)
+// MARK: - Tab 3: Interactive Tasks (Did / Doing / Need to Do)
 
 private struct TasksBoardView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
@@ -872,13 +1253,25 @@ private struct TasksBoardView: View {
                         Text(bucket.displayName).tag(bucket)
                     }
                 }
-                .frame(width: 140)
+                .frame(width: 130)
 
                 Button("Add Task") {
                     submitTask()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Divider()
+                    .frame(height: 18)
+
+                Picker("Did Filter", selection: $coordinator.taskDateFilter) {
+                    ForEach(TaskDateFilter.allCases) { filter in
+                        Text(filter.rawValue).tag(filter)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 118)
+                .help("Filter completed (Did) tasks to Today or All history")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -887,7 +1280,7 @@ private struct TasksBoardView: View {
 
             HStack(alignment: .top, spacing: 12) {
                 ForEach(TaskBucket.allCases) { bucket in
-                    TaskColumnView(bucket: bucket, items: coordinator.tasks(in: bucket))
+                    TaskColumnView(bucket: bucket, items: coordinator.filteredTasks(in: bucket))
                 }
             }
             .padding(16)
@@ -921,7 +1314,7 @@ private struct TaskColumnView: View {
             }
 
             if items.isEmpty {
-                Text("No items")
+                Text(bucket == .did && coordinator.taskDateFilter == .today ? "No items completed today" : "No items")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 80)
@@ -948,49 +1341,134 @@ private struct TaskColumnView: View {
 private struct TaskCardView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
     let item: TaskItem
+    @State private var isEditing = false
+    @State private var draftTitle = ""
+    @State private var draftDetails = ""
+    @State private var draftPriority: TaskPriority = .medium
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
-                Text(item.title)
-                    .font(.subheadline.weight(.medium))
-                    .textSelection(.enabled)
-                Spacer()
-                priorityBadge
-            }
-
-            if !item.details.isEmpty {
-                Text(item.details)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .textSelection(.enabled)
-            }
-
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(TaskBucket.allCases) { target in
-                        if target != item.bucket {
-                            Button("Move to \(target.displayName)") {
-                                coordinator.moveTask(item, to: target)
+            if isEditing {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("Task title", text: $draftTitle)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Details (optional)", text: $draftDetails)
+                        .textFieldStyle(.roundedBorder)
+                    HStack {
+                        Picker("Priority", selection: $draftPriority) {
+                            ForEach(TaskPriority.allCases, id: \.self) { p in
+                                Text(p.displayName).tag(p)
                             }
                         }
+                        .frame(width: 110)
+                        Spacer()
+                        Button("Cancel") {
+                            isEditing = false
+                        }
+                        .controlSize(.small)
+                        Button("Save") {
+                            coordinator.updateTask(item, title: draftTitle, details: draftDetails, priority: draftPriority)
+                            isEditing = false
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    Divider()
-                    Button("Delete", role: .destructive) {
-                        coordinator.deleteTask(item)
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.caption)
                 }
-                .menuStyle(.borderlessButton)
-                .frame(width: 22)
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    Button {
+                        coordinator.toggleTaskDone(item)
+                    } label: {
+                        Image(systemName: item.bucket == .did ? "checkmark.circle.fill" : "circle")
+                            .foregroundColor(item.bucket == .did ? .green : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(item.bucket == .did ? "Reopen task" : "Mark as Did")
 
-                Spacer()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .font(.subheadline.weight(.medium))
+                            .strikethrough(item.bucket == .did, color: .secondary)
+                            .foregroundColor(item.bucket == .did ? .secondary : .primary)
+                            .textSelection(.enabled)
+                        if !item.details.isEmpty {
+                            Text(item.details)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
 
-                Text(item.sourceType == .manual ? "Manual" : "Auto")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+                    Spacer(minLength: 4)
+                    priorityBadge
+                }
+
+                HStack(spacing: 6) {
+                    if item.bucket == .needToDo {
+                        Button {
+                            coordinator.moveTask(item, to: .doing)
+                        } label: {
+                            Label("Start", systemImage: "arrow.right")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+
+                    Button {
+                        draftTitle = item.title
+                        draftDetails = item.details
+                        draftPriority = item.priority
+                        isEditing = true
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Edit task")
+
+                    Menu {
+                        ForEach(TaskBucket.allCases) { target in
+                            if target != item.bucket {
+                                Button("Move to \(target.displayName)") {
+                                    coordinator.moveTask(item, to: target)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("Delete", role: .destructive) {
+                            coordinator.deleteTask(item)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.caption)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .frame(width: 22)
+
+                    Spacer()
+
+                    if let sourceLabel = sourceBadgeLabel {
+                        Button {
+                            coordinator.openTaskSource(item)
+                        } label: {
+                            HStack(spacing: 2) {
+                                Image(systemName: "link")
+                                Text(sourceLabel)
+                                    .lineLimit(1)
+                            }
+                            .font(.caption2)
+                            .foregroundColor(.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Jump to originating session or app")
+                    } else {
+                        Text(item.sourceType == .manual ? "Manual" : "Auto")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
             }
         }
         .padding(10)
@@ -1000,6 +1478,17 @@ private struct TaskCardView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.secondary.opacity(0.15), lineWidth: 1)
         )
+    }
+
+    private var sourceBadgeLabel: String? {
+        guard let ref = item.sourceRefId, !ref.isEmpty else { return nil }
+        if ref.hasPrefix("session:") {
+            return "Meeting"
+        }
+        if ref.hasPrefix("app:") {
+            return String(ref.dropFirst(4))
+        }
+        return nil
     }
 
     private var priorityBadge: some View {

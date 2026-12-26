@@ -4,6 +4,7 @@ import AVFoundation
 import Combine
 import CoreGraphics
 import Foundation
+import ServiceManagement
 
 public enum PermissionKind: String, CaseIterable, Identifiable, Sendable {
     case microphone
@@ -80,6 +81,8 @@ public final class PermissionManager: ObservableObject {
     @Published public private(set) var systemAudioStatus: PermissionStatus = .promptOnUse
     @Published public private(set) var screenRecordingStatus: PermissionStatus = .notDetermined
     @Published public private(set) var accessibilityStatus: PermissionStatus = .notDetermined
+    @Published public private(set) var launchAtLoginEnabled: Bool = false
+    @Published public private(set) var launchAtLoginError: String?
 
     private var activationObserver: NSObjectProtocol?
     private var observedLiveSystemAudio = false
@@ -141,6 +144,23 @@ public final class PermissionManager: ObservableObject {
             }
         } else {
             systemAudioStatus = screenRecordingStatus
+        }
+
+        launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        launchAtLoginError = nil
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+        } catch {
+            launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+            launchAtLoginError = error.localizedDescription
         }
     }
 

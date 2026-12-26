@@ -439,4 +439,185 @@ final class PulseeTests: XCTestCase {
         XCTAssertTrue(script.contains("ditto "))
         XCTAssertTrue(script.contains("open "))
     }
+
+    func testMeetingDetectorPatterns() {
+        XCTAssertEqual(
+            MeetingDetector.detectMeeting(bundleID: "us.zoom.xos", appName: "zoom.us", windowTitle: "Zoom Meeting")?.providerName,
+            "Zoom"
+        )
+        XCTAssertNil(
+            MeetingDetector.detectMeeting(bundleID: "us.zoom.xos", appName: "zoom.us", windowTitle: "Settings")
+        )
+        XCTAssertEqual(
+            MeetingDetector.detectMeeting(bundleID: "com.google.Chrome", appName: "Google Chrome", windowTitle: "Meet - abc-defg-hij")?.providerName,
+            "Google Meet"
+        )
+        XCTAssertEqual(
+            MeetingDetector.detectMeeting(bundleID: "com.microsoft.teams2", appName: "Microsoft Teams", windowTitle: "Weekly Standup | Microsoft Teams")?.providerName,
+            "Microsoft Teams"
+        )
+        XCTAssertEqual(
+            MeetingDetector.detectMeeting(bundleID: "com.apple.FaceTime", appName: "FaceTime", windowTitle: "Alex")?.providerName,
+            "FaceTime"
+        )
+        XCTAssertEqual(
+            MeetingDetector.detectMeeting(bundleID: "com.tinyspeck.slackmacgap", appName: "Slack", windowTitle: "Huddle - #engineering")?.providerName,
+            "Slack Huddle"
+        )
+        XCTAssertEqual(
+            MeetingDetector.detectMeeting(bundleID: "com.cisco.webexmeetingsapp", appName: "Webex", windowTitle: "Product Call")?.providerName,
+            "Webex"
+        )
+        XCTAssertEqual(
+            MeetingDetector.detectMeeting(bundleID: "com.hnc.Discord", appName: "Discord", windowTitle: "Voice Connected - General")?.providerName,
+            "Discord"
+        )
+
+        // Non-meeting apps and tabs must return nil.
+        XCTAssertNil(MeetingDetector.detectMeeting(bundleID: "com.apple.mail", appName: "Mail", windowTitle: "Inbox"))
+        XCTAssertNil(MeetingDetector.detectMeeting(bundleID: "com.apple.dt.Xcode", appName: "Xcode", windowTitle: "PulseeApp.swift"))
+        XCTAssertNil(MeetingDetector.detectMeeting(bundleID: "com.google.Chrome", appName: "Google Chrome", windowTitle: "GitHub - arbonomous/Pulsee"))
+    }
+
+    func testWhisperPhantomTranscriptSuppression() {
+        XCTAssertTrue(WhisperEngine.shouldSuppressPhantomTranscript(text: "I'm.", rmsLevel: 0.008, avgNoSpeechProb: 0.2))
+        XCTAssertTrue(WhisperEngine.shouldSuppressPhantomTranscript(text: "Thanks.", rmsLevel: 0.005, avgNoSpeechProb: 0.3))
+        XCTAssertTrue(WhisperEngine.shouldSuppressPhantomTranscript(text: "Okay", rmsLevel: 0.04, avgNoSpeechProb: 0.65))
+        XCTAssertTrue(WhisperEngine.shouldSuppressPhantomTranscript(text: "a.", rmsLevel: 0.009, avgNoSpeechProb: 0.1))
+        XCTAssertTrue(WhisperEngine.shouldSuppressPhantomTranscript(text: "  ...  ", rmsLevel: 0.05, avgNoSpeechProb: 0.0))
+
+        // Real speech or louder short responses must be preserved.
+        XCTAssertFalse(WhisperEngine.shouldSuppressPhantomTranscript(text: "Thanks.", rmsLevel: 0.04, avgNoSpeechProb: 0.1))
+        XCTAssertFalse(WhisperEngine.shouldSuppressPhantomTranscript(text: "Let's ship the onboarding checklist today.", rmsLevel: 0.01, avgNoSpeechProb: 0.1))
+    }
+
+    func testLowPowerModeHeuristicRollupRunsAutomatically() async throws {
+        let db = try DatabaseManager(inMemory: true)
+        let llm = LocalLLMEngine()
+        let rollup = RollupEngine(database: db, llmEngine: llm)
+
+        let event = ScreenEvent(
+            id: "scr-lpm",
+            appBundleId: "com.apple.mail",
+            appName: "Mail",
+            windowTitle: "Inbox - Quarterly Update",
+            displayId: 1,
+            extractedText: "Please send the slides before Friday.",
+            extractionSource: .accessibility,
+            contentHash: "lpm1",
+            capturedAt: Date(timeIntervalSince1970: 1_700_000_100)
+        )
+        let note = ScratchpadNote(
+            id: "note-lpm",
+            content: "TODO: Reply with updated deck",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_110)
+        )
+        try await db.insertScreenEvent(event)
+        try await db.insertScratchpadNote(note)
+
+        let hw = HardwareSnapshot(
+            architecture: .arm64,
+            cpuBrand: "Apple M3",
+            physicalCores: 8,
+            logicalCores: 8,
+            performanceCores: 4,
+            totalRAMBytes: 16 * 1024 * 1024 * 1024,
+            osVersion: OperatingSystemVersion(majorVersion: 14, minorVersion: 5, patchVersion: 0),
+            metalDeviceName: "Apple M3",
+            hasMetalGPU: true,
+            availableDiskBytes: 50 * 1024 * 1024 * 1024,
+            isOnBattery: true,
+            batteryPercent: 60,
+            isCharging: false,
+            isLowPowerModeEnabled: true,
+            thermalState: .nominal,
+            recommendedTier: .balanced,
+            throttleState: .throttled(reason: "Battery + Low Power Mode")
+        )
+        let ctx = RollupRunContext(
+            tierConfig: HardwareProfiler.configuration(for: .balanced, hardware: hw),
+            throttleState: .throttled(reason: "Battery + Low Power Mode"),
+            llmModelURL: nil,
+            activeSessionId: nil
+        )
+
+        let outcome = await rollup.runRollupNow(context: ctx, force: false)
+        guard case .completed(let cardsCreated, let tasksUpdated, let usedLLM) = outcome else {
+            return XCTFail("Expected heuristic rollup completion on .throttled, got \(outcome)")
+        }
+        XCTAssertFalse(usedLLM)
+        XCTAssertGreaterThanOrEqual(cardsCreated, 1)
+        XCTAssertEqual(tasksUpdated, 1)
+
+        let tasks = try await db.fetchTaskItems()
+        XCTAssertEqual(tasks.first?.sourceRefId, "app:Mail")
+        await db.close()
+    }
+
+    func testActivityCardEvidenceDeleteAndTaskEdit() async throws {
+        let db = try DatabaseManager(inMemory: true)
+        let session = CaptureSession(id: "sess-ev", mode: .full, title: "Design Sync")
+        try await db.createSession(session)
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        try await db.insertScreenEvent(ScreenEvent(
+            id: "ev-s1",
+            sessionId: "sess-ev",
+            appBundleId: "com.apple.mail",
+            appName: "Mail",
+            windowTitle: "Thread",
+            displayId: 1,
+            extractedText: "Action needed",
+            extractionSource: .accessibility,
+            contentHash: "eh1",
+            capturedAt: t0.addingTimeInterval(10)
+        ))
+        try await db.insertTranscript(TranscriptChunk(
+            id: "ev-t1",
+            sessionId: "sess-ev",
+            speaker: .them,
+            text: "Can you share the prototype?",
+            startedAt: t0.addingTimeInterval(15),
+            endedAt: t0.addingTimeInterval(22)
+        ))
+        try await db.insertActivityCard(ActivityCard(
+            id: "ev-c1",
+            sessionId: "sess-ev",
+            title: "Mail Thread",
+            summary: "Reviewed email thread",
+            category: .communication,
+            primaryApp: "Mail",
+            startedAt: t0,
+            endedAt: t0.addingTimeInterval(60)
+        ))
+
+        let screenEvidence = try await db.fetchScreenEvents(from: t0, to: t0.addingTimeInterval(60), appName: "Mail")
+        XCTAssertEqual(screenEvidence.count, 1)
+        let txEvidence = try await db.fetchTranscripts(from: t0, to: t0.addingTimeInterval(60))
+        XCTAssertEqual(txEvidence.count, 1)
+
+        try await db.deleteActivityCard(id: "ev-c1")
+        let remainingCards = try await db.fetchActivityCards(forDay: nil)
+        XCTAssertTrue(remainingCards.isEmpty)
+
+        var task = TaskItem(id: "task-edit", title: "Old title", details: "Old details", bucket: .needToDo, priority: .low)
+        try await db.upsertTaskItem(task)
+        task.title = "New title"
+        task.details = "New details"
+        task.priority = .high
+        task.bucket = .doing
+        try await db.upsertTaskItem(task)
+
+        let fetched = try await db.fetchTaskItems()
+        XCTAssertEqual(fetched.count, 1)
+        XCTAssertEqual(fetched[0].title, "New title")
+        XCTAssertEqual(fetched[0].details, "New details")
+        XCTAssertEqual(fetched[0].priority, .high)
+        XCTAssertEqual(fetched[0].bucket, .doing)
+
+        try await db.deleteSession(id: "sess-ev")
+        let remainingSessions = try await db.fetchSessions()
+        XCTAssertTrue(remainingSessions.isEmpty)
+        await db.close()
+    }
 }

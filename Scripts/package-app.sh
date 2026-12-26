@@ -38,7 +38,80 @@ FRAMEWORKS_DIR="${CONTENTS_DIR}/Frameworks"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 ENTITLEMENTS="${ROOT_DIR}/Pulsee/Resources/Pulsee.entitlements"
 INFO_PLIST="${ROOT_DIR}/Pulsee/Resources/Info.plist"
-SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+LOCAL_CERT_NAME="Pulsee Local Dev"
+EXPLICIT_SIGN_IDENTITY="${SIGN_IDENTITY:-}"
+
+ensure_local_signing_identity() {
+    if [[ -n "${EXPLICIT_SIGN_IDENTITY}" ]]; then
+        SIGN_IDENTITY="${EXPLICIT_SIGN_IDENTITY}"
+        return
+    fi
+
+    SIGN_IDENTITY="-"
+    local login_keychain="${HOME}/Library/Keychains/login.keychain-db"
+
+    if [[ -n "${CI:-}" ]] || [[ ! -x /usr/bin/openssl ]] || [[ ! -x /usr/bin/security ]] || [[ ! -f "${login_keychain}" ]]; then
+        return
+    fi
+
+    if security find-identity -p codesigning "${login_keychain}" 2>/dev/null | grep -q "\"${LOCAL_CERT_NAME}\""; then
+        SIGN_IDENTITY="${LOCAL_CERT_NAME}"
+        return
+    fi
+
+    echo "==> Creating persistent local code-signing certificate '${LOCAL_CERT_NAME}' (keeps macOS permissions across updates)..."
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "${tmp_dir}"' RETURN
+
+    cat > "${tmp_dir}/openssl.cnf" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = codesign
+prompt = no
+
+[dn]
+CN = ${LOCAL_CERT_NAME}
+
+[codesign]
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+basicConstraints = critical, CA:false
+EOF
+
+    if /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+        -keyout "${tmp_dir}/key.pem" \
+        -out "${tmp_dir}/cert.pem" \
+        -config "${tmp_dir}/openssl.cnf" >/dev/null 2>&1 \
+        && /usr/bin/openssl pkcs12 -export \
+            -inkey "${tmp_dir}/key.pem" \
+            -in "${tmp_dir}/cert.pem" \
+            -out "${tmp_dir}/cert.p12" \
+            -passout pass:pulsee >/dev/null 2>&1; then
+        security import "${tmp_dir}/cert.p12" -k "${login_keychain}" -P "pulsee" -T /usr/bin/codesign -A >/dev/null 2>&1 || true
+    fi
+
+    if security find-identity -p codesigning "${login_keychain}" 2>/dev/null | grep -q "\"${LOCAL_CERT_NAME}\""; then
+        SIGN_IDENTITY="${LOCAL_CERT_NAME}"
+    else
+        echo "warning: could not configure '${LOCAL_CERT_NAME}' in Keychain; falling back to ad-hoc signing ('-')." >&2
+        SIGN_IDENTITY="-"
+    fi
+}
+
+sign_bundle() {
+    local identity="$1"
+    echo "==> Signing ${STAGING_DIR} with identity '${identity}'..."
+    if [[ -d "${FRAMEWORKS_DIR}/whisper.framework" ]]; then
+        codesign --force --sign "${identity}" "${FRAMEWORKS_DIR}/whisper.framework" || return 1
+    fi
+    if [[ -d "${FRAMEWORKS_DIR}/llama.framework" ]]; then
+        codesign --force --sign "${identity}" "${FRAMEWORKS_DIR}/llama.framework" || return 1
+    fi
+    codesign --force --deep --entitlements "${ENTITLEMENTS}" --sign "${identity}" "${STAGING_DIR}" || return 1
+    echo "==> Verifying signature..."
+    codesign --verify --deep --strict --verbose=2 "${STAGING_DIR}" || return 1
+}
 
 cd "${ROOT_DIR}"
 
@@ -120,17 +193,15 @@ if ! otool -l "${MACOS_DIR}/Pulsee" | grep -q "@executable_path/../Frameworks"; 
     install_name_tool -add_rpath "@executable_path/../Frameworks" "${MACOS_DIR}/Pulsee"
 fi
 
-echo "==> Signing ${STAGING_DIR} with identity '${SIGN_IDENTITY}'..."
-if [[ -d "${FRAMEWORKS_DIR}/whisper.framework" ]]; then
-    codesign --force --sign "${SIGN_IDENTITY}" "${FRAMEWORKS_DIR}/whisper.framework"
+ensure_local_signing_identity
+if ! sign_bundle "${SIGN_IDENTITY}"; then
+    if [[ "${SIGN_IDENTITY}" != "-" ]] && [[ -z "${EXPLICIT_SIGN_IDENTITY}" ]]; then
+        echo "warning: signing with '${SIGN_IDENTITY}' failed; retrying with ad-hoc signing ('-')." >&2
+        sign_bundle "-"
+    else
+        exit 1
+    fi
 fi
-if [[ -d "${FRAMEWORKS_DIR}/llama.framework" ]]; then
-    codesign --force --sign "${SIGN_IDENTITY}" "${FRAMEWORKS_DIR}/llama.framework"
-fi
-codesign --force --deep --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "${STAGING_DIR}"
-
-echo "==> Verifying signature..."
-codesign --verify --deep --strict --verbose=2 "${STAGING_DIR}"
 
 if [[ "${STAGING_ONLY}" == "true" ]]; then
     echo "==> Staged build ready: ${STAGING_DIR}"

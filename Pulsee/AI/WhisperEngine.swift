@@ -50,6 +50,15 @@ public actor WhisperEngine {
         }
 
         let avgSpeechProb = segments.reduce(Float(0)) { $0 + (1.0 - $1.noSpeechProbability) } / Float(max(1, segments.count))
+        let avgNoSpeechProb = max(0.0, min(1.0, 1.0 - avgSpeechProb))
+
+        if Self.shouldSuppressPhantomTranscript(
+            text: combinedText,
+            rmsLevel: chunk.rmsLevel,
+            avgNoSpeechProb: avgNoSpeechProb
+        ) {
+            return nil
+        }
 
         return TranscriptChunk(
             sessionId: sessionId,
@@ -60,6 +69,37 @@ public actor WhisperEngine {
             confidence: max(0.0, min(1.0, avgSpeechProb)),
             modelId: modelDescriptor.id
         )
+    }
+
+    private static let phantomShortUtterances: Set<String> = [
+        "", "i'm", "thanks", "thank you", "you", "bye", "ok", "okay", "yeah", "uh", "um", "hmm", "..."
+    ]
+
+    public static func shouldSuppressPhantomTranscript(
+        text: String,
+        rmsLevel: Float,
+        avgNoSpeechProb: Float
+    ) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+
+        let normalized = trimmed
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:—–-…\"' "))
+
+        if normalized.isEmpty {
+            return true
+        }
+
+        if phantomShortUtterances.contains(normalized) && (rmsLevel < 0.015 || avgNoSpeechProb > 0.45) {
+            return true
+        }
+
+        if !normalized.contains(" ") && normalized.count <= 2 && rmsLevel < 0.012 {
+            return true
+        }
+
+        return false
     }
 
     public func unload() {
