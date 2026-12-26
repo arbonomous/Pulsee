@@ -11,9 +11,9 @@ struct OnboardingView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                // Header
-                HStack(spacing: 16) {
-                    PulseeBrandIconView(size: 64)
+                // Prismatic Header Card
+                HStack(spacing: 18) {
+                    PulseeBrandIconView(size: 68)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Welcome to Pulsee")
@@ -24,11 +24,29 @@ struct OnboardingView: View {
                     }
                     Spacer()
                 }
-                .padding(.top, 8)
+                .padding(18)
+                .background(
+                    LinearGradient(
+                        colors: [
+                            PulseeTheme.brandIndigo.opacity(0.12),
+                            PulseeTheme.brandRose.opacity(0.08),
+                            PulseeTheme.brandCyan.opacity(0.10)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(PulseeTheme.brandIndigo.opacity(0.22), lineWidth: 1)
+                )
+                .padding(.top, 4)
 
                 // Step 1: Local Models
                 setupCard(
                     step: "1",
+                    accent: PulseeTheme.brandIndigo,
                     title: "Local AI Models",
                     subtitle: "Detected \(String(format: "%.0f", hardwareProfiler.snapshot.totalRAMGB)) GB RAM · \(hardwareProfiler.snapshot.architecture.displayName) → \(hardwareProfiler.activeTier.displayName) tier",
                     isComplete: modelManager.areSelectedModelsReady
@@ -40,15 +58,21 @@ struct OnboardingView: View {
                         HStack {
                             if modelManager.areSelectedModelsReady {
                                 Label("Models verified & ready offline", systemImage: "checkmark.circle.fill")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.green)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(PulseeTheme.brandEmerald)
                             } else {
-                                Button("Download \(hardwareProfiler.activeTier.displayName) Tier") {
+                                Button {
                                     modelManager.downloadTier(hardwareProfiler.activeTier)
+                                } label: {
+                                    Text("Download \(hardwareProfiler.activeTier.displayName) Tier")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5.5)
+                                        .background(PulseeTheme.indigoVioletGradient)
+                                        .clipShape(Capsule())
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(PulseeTheme.brandCoral)
-                                .controlSize(.small)
+                                .buttonStyle(.plain)
 
                                 OpenSettingsButton {
                                     Text("Choose Different Tier…")
@@ -66,6 +90,7 @@ struct OnboardingView: View {
                 // Step 2: macOS Permissions
                 setupCard(
                     step: "2",
+                    accent: PulseeTheme.brandCyan,
                     title: "macOS Permissions (Optional to skip for now)",
                     subtitle: "Grant Accessibility or Screen Recording for passive email/app tracking, plus Microphone & System Audio for calls.",
                     isComplete: permissionManager.accessibilityStatus == .granted
@@ -84,11 +109,11 @@ struct OnboardingView: View {
                                         Text(kind.displayName)
                                             .font(.subheadline.weight(.medium))
                                         Text(status.label)
-                                            .font(.caption2.weight(.medium))
+                                            .font(.caption2.weight(.semibold))
                                             .foregroundColor(permissionColor(status))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 1)
-                                            .background(permissionColor(status).opacity(0.12))
+                                            .background(permissionColor(status).opacity(0.13))
                                             .clipShape(Capsule())
                                     }
                                     Text(kind.description)
@@ -129,6 +154,7 @@ struct OnboardingView: View {
                 // Step 3: Daily Preferences
                 setupCard(
                     step: "3",
+                    accent: PulseeTheme.brandEmerald,
                     title: "Daily Automation",
                     subtitle: "Screen tracking runs quietly in the background without activating your microphone.",
                     isComplete: true
@@ -144,7 +170,7 @@ struct OnboardingView: View {
                         if let loginErr = permissionManager.launchAtLoginError {
                             Text(loginErr)
                                 .font(.caption2)
-                                .foregroundColor(.orange)
+                                .foregroundColor(PulseeTheme.brandAmber)
                         }
                         Toggle("Auto-start passive Screen Tracking on launch", isOn: $coordinator.autoStartScreenTracking)
                         Toggle("Prompt to record when a meeting/call is detected", isOn: $coordinator.meetingDetectionEnabled)
@@ -164,11 +190,19 @@ struct OnboardingView: View {
                     Button {
                         coordinator.completeOnboarding()
                     } label: {
-                        Label("Continue to Pulsee", systemImage: "arrow.right.circle.fill")
+                        HStack(spacing: 7) {
+                            Text("Continue to Pulsee")
+                            Image(systemName: "arrow.right.circle.fill")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 9)
+                        .background(PulseeTheme.indigoVioletGradient)
+                        .clipShape(Capsule())
+                        .shadow(color: PulseeTheme.brandIndigo.opacity(0.30), radius: 5, y: 2)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(PulseeTheme.brandCoral)
-                    .controlSize(.large)
+                    .buttonStyle(.plain)
                 }
                 .padding(.top, 4)
                 .padding(.bottom, 12)
@@ -178,7 +212,7 @@ struct OnboardingView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color(NSColor.windowBackgroundColor))
-        .tint(PulseeTheme.brandAmber)
+        .tint(PulseeTheme.brandIndigo)
         .onAppear {
             permissionManager.refreshAll()
             hardwareProfiler.refresh()
@@ -187,25 +221,27 @@ struct OnboardingView: View {
 
     private func setupCard<Content: View>(
         step: String,
+        accent: Color,
         title: String,
         subtitle: String,
         isComplete: Bool,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let badgeColor = isComplete ? PulseeTheme.brandEmerald : accent
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 ZStack {
                     Circle()
-                        .fill(isComplete ? Color.green.opacity(0.18) : PulseeTheme.brandAmber.opacity(0.16))
-                        .frame(width: 26, height: 26)
+                        .fill(badgeColor.opacity(0.16))
+                        .frame(width: 28, height: 28)
                     if isComplete {
                         Image(systemName: "checkmark")
                             .font(.caption.bold())
-                            .foregroundColor(.green)
+                            .foregroundColor(PulseeTheme.brandEmerald)
                     } else {
                         Text(step)
                             .font(.caption.bold())
-                            .foregroundColor(PulseeTheme.brandAmber)
+                            .foregroundColor(accent)
                     }
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -222,10 +258,10 @@ struct OnboardingView: View {
         }
         .padding(16)
         .background(PulseeTheme.cardSurface)
-        .cornerRadius(12)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(PulseeTheme.hairline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(badgeColor.opacity(0.24), lineWidth: 1)
         )
     }
 

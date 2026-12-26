@@ -124,38 +124,71 @@ struct MenuBarPopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Header
-            HStack(spacing: 8) {
-                PulseeBrandIconView(size: 22)
-                Text("Pulsee")
-                    .font(.headline.weight(.semibold))
+            // Prismatic Header Card
+            HStack(spacing: 9) {
+                PulseeBrandIconView(size: 26)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Pulsee")
+                        .font(.headline.weight(.bold))
+                    Text("On-Device")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
                 Spacer()
                 HStack(spacing: 5) {
                     Circle()
                         .fill(statusDotColor)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 6.5, height: 6.5)
                     Text(statusBadgeText)
-                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundColor(statusDotColor)
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(PulseeTheme.subtleFill)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(statusDotColor.opacity(0.14))
                 .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(statusDotColor.opacity(0.28), lineWidth: 0.75)
+                )
             }
+            .padding(9)
+            .background(
+                LinearGradient(
+                    colors: [
+                        PulseeTheme.brandIndigo.opacity(0.10),
+                        PulseeTheme.brandRose.opacity(0.08),
+                        PulseeTheme.brandCyan.opacity(0.08)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(PulseeTheme.brandIndigo.opacity(0.18), lineWidth: 0.75)
+            )
 
             if let meeting = coordinator.detectedMeeting, !coordinator.isAudioCapturing {
                 HStack(spacing: 8) {
                     Image(systemName: "mic.circle.fill")
-                        .foregroundColor(PulseeTheme.brandCoral)
+                        .foregroundColor(PulseeTheme.brandRose)
                     Text("Call in \(meeting.providerName)")
                         .font(.caption.weight(.semibold))
                     Spacer()
-                    Button("Record") {
+                    Button {
                         coordinator.acceptDetectedMeeting()
+                    } label: {
+                        Text("Record")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(PulseeTheme.recordGradient)
+                            .clipShape(Capsule())
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(PulseeTheme.brandCoral)
-                    .controlSize(.mini)
+                    .buttonStyle(.plain)
                     Button("Dismiss") {
                         coordinator.dismissDetectedMeeting()
                     }
@@ -163,22 +196,28 @@ struct MenuBarPopoverView: View {
                     .controlSize(.mini)
                 }
                 .padding(8)
-                .background(PulseeTheme.brandAmber.opacity(0.14))
-                .cornerRadius(8)
+                .background(
+                    LinearGradient(
+                        colors: [PulseeTheme.brandRose.opacity(0.12), PulseeTheme.brandAmber.opacity(0.12)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .cornerRadius(9)
             }
 
             if hardwareProfiler.snapshot.throttleState != .normal {
                 HStack(spacing: 6) {
                     Image(systemName: hardwareProfiler.snapshot.throttleState.isPaused ? "pause.circle.fill" : "leaf.fill")
-                        .foregroundColor(hardwareProfiler.snapshot.throttleState.isPaused ? .orange : PulseeTheme.brandAmber)
+                        .foregroundColor(hardwareProfiler.snapshot.throttleState.isPaused ? PulseeTheme.brandRose : PulseeTheme.brandAmber)
                     Text(hardwareProfiler.snapshot.throttleState.label)
                         .font(.caption2)
                         .lineLimit(2)
                 }
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PulseeTheme.brandAmber.opacity(0.11))
-                .cornerRadius(6)
+                .background(PulseeTheme.brandAmber.opacity(0.12))
+                .cornerRadius(7)
             }
 
             // Decoupled Audio & Screen Controls
@@ -186,31 +225,56 @@ struct MenuBarPopoverView: View {
                 Button {
                     coordinator.toggleAudioCapture()
                 } label: {
-                    HStack {
+                    HStack(spacing: 7) {
                         Image(systemName: coordinator.isAudioCapturing ? "stop.circle.fill" : "mic.fill")
+                            .font(.subheadline.weight(.semibold))
                         Text(coordinator.isAudioCapturing ? "Stop Audio (\(formattedDuration(coordinator.captureElapsedSeconds)))" : "Record Audio")
-                            .fontWeight(.semibold)
+                            .font(.subheadline.weight(.semibold))
                         Spacer()
                     }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8.5)
                     .frame(maxWidth: .infinity)
+                    .background {
+                        if coordinator.isAudioCapturing {
+                            Color.red
+                        } else {
+                            PulseeTheme.recordGradient
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .shadow(
+                        color: (coordinator.isAudioCapturing ? Color.red : PulseeTheme.brandCoral).opacity(0.28),
+                        radius: 4,
+                        y: 1.5
+                    )
                 }
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
-                .tint(coordinator.isAudioCapturing ? .red : PulseeTheme.brandCoral)
+                .buttonStyle(.plain)
 
                 HStack(spacing: 6) {
+                    let screenColor: Color = coordinator.isScreenTracking
+                        ? PulseeTheme.brandEmerald
+                        : (coordinator.screenTrackingPausedUntil != nil ? PulseeTheme.brandAmber : PulseeTheme.slateMuted)
                     Button {
                         coordinator.toggleScreenTracking()
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: coordinator.isScreenTracking ? "eye" : "eye.slash")
+                            Image(systemName: coordinator.isScreenTracking ? "eye.fill" : "eye.slash")
                             Text(coordinator.isScreenTracking ? "Watching Screen" : (coordinator.screenTrackingPausedUntil != nil ? "Paused" : "Watch Screen"))
-                                .font(.caption.weight(.medium))
+                                .font(.caption.weight(.semibold))
                         }
+                        .foregroundColor(screenColor)
+                        .padding(.vertical, 6)
                         .frame(maxWidth: .infinity)
+                        .background(screenColor.opacity(coordinator.isScreenTracking ? 0.14 : 0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(screenColor.opacity(0.32), lineWidth: 1)
+                        )
                     }
-                    .buttonStyle(.bordered)
-                    .tint(coordinator.isScreenTracking ? .green : nil)
+                    .buttonStyle(.plain)
 
                     Menu {
                         Button("Pause 15 min") { coordinator.pauseScreenTracking(minutes: 15) }
@@ -219,6 +283,7 @@ struct MenuBarPopoverView: View {
                         Button("Turn Off") { coordinator.stopScreenTracking() }
                     } label: {
                         Image(systemName: "pause.circle")
+                            .foregroundColor(PulseeTheme.brandAmber)
                     }
                     .menuStyle(.borderedButton)
                     .frame(width: 34)
@@ -232,25 +297,34 @@ struct MenuBarPopoverView: View {
                     PulseAudioVisualizerRow(label: "Them", level: coordinator.systemAudioLevel, color: PulseeTheme.speakerThem)
                 }
                 .padding(8)
-                .background(PulseeTheme.subtleFill)
+                .background(
+                    LinearGradient(
+                        colors: [PulseeTheme.speakerMe.opacity(0.08), PulseeTheme.speakerThem.opacity(0.08)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
                 .cornerRadius(8)
             }
 
             if coordinator.isScreenTracking, let ctx = coordinator.latestScreenContext {
                 HStack(spacing: 6) {
+                    Circle()
+                        .fill(PulseeTheme.brandEmerald)
+                        .frame(width: 5.5, height: 5.5)
                     Image(systemName: ctx.extractionSource.systemImage)
                         .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Text("Now watching: \(ctx.appName) — \(ctx.windowTitle)")
+                        .foregroundColor(PulseeTheme.brandEmerald)
+                    Text("Watching: \(ctx.appName) — \(ctx.windowTitle)")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .background(Color.secondary.opacity(0.07))
-                .cornerRadius(6)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(PulseeTheme.brandEmerald.opacity(0.08))
+                .cornerRadius(7)
             }
 
             // Active Tasks Quick Check-Off
@@ -260,25 +334,31 @@ struct MenuBarPopoverView: View {
                     HStack {
                         Text("Active Tasks")
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(.secondary)
+                            .foregroundColor(PulseeTheme.brandIndigo)
                         Spacer()
                         Button("View Board") {
                             coordinator.selectedMainTab = .tasks
                             openWindow(id: "main")
                             NSApp.activate(ignoringOtherApps: true)
                         }
-                        .font(.caption2)
-                        .buttonStyle(.borderless)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(PulseeTheme.brandIndigo)
+                        .buttonStyle(.plain)
                     }
 
                     ForEach(topActiveTasks) { item in
-                        HStack(spacing: 6) {
+                        let bucketColor = PulseeTheme.bucketColor(for: item.bucket)
+                        HStack(spacing: 7) {
                             Button {
                                 coordinator.toggleTaskDone(item)
                             } label: {
-                                Image(systemName: "circle")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
+                                Circle()
+                                    .fill(bucketColor.opacity(0.18))
+                                    .frame(width: 14, height: 14)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(bucketColor, lineWidth: 1.5)
+                                    )
                             }
                             .buttonStyle(.plain)
                             Text(item.title)
@@ -286,8 +366,12 @@ struct MenuBarPopoverView: View {
                                 .lineLimit(1)
                             Spacer()
                             Text(item.bucket.displayName)
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(bucketColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(bucketColor.opacity(0.12))
+                                .clipShape(Capsule())
                         }
                     }
                 }
@@ -299,7 +383,7 @@ struct MenuBarPopoverView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Quick Scratchpad")
-                        .font(.caption)
+                        .font(.caption.weight(.semibold))
                         .foregroundColor(.secondary)
                     Spacer()
                     Button {
@@ -308,6 +392,7 @@ struct MenuBarPopoverView: View {
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.caption)
+                            .foregroundColor(PulseeTheme.brandIndigo)
                     }
                     .buttonStyle(.borderless)
                     .help("Open floating scratchpad window")
@@ -321,30 +406,45 @@ struct MenuBarPopoverView: View {
 
                 HStack {
                     Spacer()
-                    Button("Save Note") {
+                    Button {
                         submitScratchpad()
+                    } label: {
+                        Text("Save Note")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(scratchpadDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .secondary : .white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background {
+                                if scratchpadDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    PulseeTheme.subtleFill
+                                } else {
+                                    PulseeTheme.indigoVioletGradient
+                                }
+                            }
+                            .clipShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                     .disabled(scratchpadDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .controlSize(.small)
                 }
             }
 
             Divider()
 
             // Navigation Actions
-            VStack(alignment: .leading, spacing: 4) {
-                MenuActionRow(title: "Open Pulsee", systemImage: "macwindow") {
+            VStack(alignment: .leading, spacing: 2) {
+                MenuActionRow(title: "Open Pulsee", systemImage: "macwindow", iconColor: PulseeTheme.brandIndigo) {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
-                MenuActionRow(title: "Open Timeline", systemImage: "timeline.selection") {
+                MenuActionRow(title: "Open Timeline", systemImage: "timeline.selection", iconColor: PulseeTheme.brandCyan) {
                     coordinator.selectedMainTab = .timeline
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 MenuActionRow(
                     title: coordinator.isRunningRollup ? "Running Rollup…" : "Run Rollup Now",
-                    systemImage: "sparkles"
+                    systemImage: "sparkles",
+                    iconColor: PulseeTheme.brandAmber
                 ) {
                     Task { await coordinator.runRollupNow(force: true) }
                 }
@@ -355,33 +455,36 @@ struct MenuBarPopoverView: View {
                 OpenSettingsButton {
                     HStack(spacing: 8) {
                         Image(systemName: "gearshape")
+                            .foregroundColor(PulseeTheme.brandViolet)
                             .frame(width: 16)
                         Text("Settings…")
                         Spacer()
                     }
                     .contentShape(Rectangle())
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 5)
                     .padding(.horizontal, 6)
                 }
                 .buttonStyle(.plain)
 
                 Divider()
+                    .padding(.vertical, 2)
 
-                MenuActionRow(title: "Quit Pulsee", systemImage: "power") {
+                MenuActionRow(title: "Quit Pulsee", systemImage: "power", iconColor: PulseeTheme.brandRose) {
                     coordinator.shutdown()
                     NSApp.terminate(nil)
                 }
             }
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 344)
+        .tint(PulseeTheme.brandIndigo)
     }
 
     private var statusDotColor: Color {
-        if coordinator.isAudioCapturing { return .red }
-        if coordinator.isScreenTracking { return .green }
-        if coordinator.screenTrackingPausedUntil != nil { return .orange }
-        return .secondary.opacity(0.5)
+        if coordinator.isAudioCapturing { return PulseeTheme.brandRose }
+        if coordinator.isScreenTracking { return PulseeTheme.brandEmerald }
+        if coordinator.screenTrackingPausedUntil != nil { return PulseeTheme.brandAmber }
+        return PulseeTheme.slateMuted
     }
 
     private var statusBadgeText: String {
@@ -403,20 +506,21 @@ struct MenuBarPopoverView: View {
         case .updateAvailable(let info):
             MenuActionRow(
                 title: "Install Update (\(info.commitsBehind) new)",
-                systemImage: "arrow.down.circle.fill"
+                systemImage: "arrow.down.circle.fill",
+                iconColor: PulseeTheme.brandEmerald
             ) {
                 openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
                 coordinator.installAppUpdate()
             }
         case .updating(let stage):
-            MenuActionRow(title: stage, systemImage: "arrow.triangle.2.circlepath") {}
+            MenuActionRow(title: stage, systemImage: "arrow.triangle.2.circlepath", iconColor: PulseeTheme.brandEmerald) {}
                 .disabled(true)
         case .checking:
-            MenuActionRow(title: "Checking for Updates…", systemImage: "arrow.triangle.2.circlepath") {}
+            MenuActionRow(title: "Checking for Updates…", systemImage: "arrow.triangle.2.circlepath", iconColor: PulseeTheme.brandCyan) {}
                 .disabled(true)
         default:
-            MenuActionRow(title: "Check for Updates", systemImage: "arrow.triangle.2.circlepath") {
+            MenuActionRow(title: "Check for Updates", systemImage: "arrow.triangle.2.circlepath", iconColor: PulseeTheme.brandEmerald) {
                 openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
                 coordinator.checkForAppUpdates()
@@ -439,43 +543,30 @@ struct MenuBarPopoverView: View {
 private struct MenuActionRow: View {
     let title: String
     let systemImage: String
+    var iconColor: Color = PulseeTheme.brandIndigo
     let action: () -> Void
+
+    @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: systemImage)
+                    .foregroundColor(iconColor)
                     .frame(width: 16)
                 Text(title)
+                    .foregroundColor(.primary)
                 Spacer()
             }
             .contentShape(Rectangle())
-            .padding(.vertical, 4)
+            .padding(.vertical, 5)
             .padding(.horizontal, 6)
+            .background(isHovering ? iconColor.opacity(0.11) : Color.clear)
+            .cornerRadius(7)
         }
         .buttonStyle(.plain)
-    }
-}
-
-struct AudioMeterRow: View {
-    let label: String
-    let level: Float
-    let color: Color
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(label)
-                .font(.caption.weight(.medium))
-                .frame(width: 36, alignment: .leading)
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.secondary.opacity(0.2))
-                    Capsule()
-                        .fill(color)
-                        .frame(width: max(2, geo.size.width * CGFloat(max(0, min(1, level)))))
-                }
-            }
-            .frame(height: 6)
+        .onHover { hovering in
+            isHovering = hovering
         }
     }
 }
@@ -489,27 +580,35 @@ struct QuickScratchpadWindowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("Quick Scratchpad", systemImage: "square.and.pencil")
+            HStack(spacing: 8) {
+                VibrantIconBadge(
+                    systemImage: "square.and.pencil",
+                    gradient: PulseeTheme.indigoVioletGradient,
+                    size: 24
+                )
+                Text("Quick Scratchpad")
                     .font(.headline)
                 Spacer()
                 if savedFlash {
-                    Text("Saved locally")
-                        .font(.caption)
-                        .foregroundColor(.green)
+                    Label("Saved locally", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(PulseeTheme.brandEmerald)
                 }
             }
 
-            Text("Tip: Start lines with `TODO:` or `- [ ]` to queue Need to Do items automatically.")
-                .font(.caption)
-                .foregroundColor(.secondary)
+            HStack(spacing: 6) {
+                quickChip("+ TODO", color: PulseeTheme.brandIndigo) { insertPrefix("TODO: ") }
+                quickChip("+ Decision", color: PulseeTheme.brandEmerald) { insertPrefix("Decision: ") }
+                quickChip("+ Follow-up", color: PulseeTheme.brandCoral) { insertPrefix("Follow-up: ") }
+                Spacer()
+            }
 
             TextEditor(text: $draft)
                 .font(.body)
                 .padding(4)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(PulseeTheme.brandIndigo.opacity(0.24), lineWidth: 1)
                 )
 
             HStack {
@@ -524,9 +623,32 @@ struct QuickScratchpadWindowView: View {
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.borderedProminent)
+                .tint(PulseeTheme.brandIndigo)
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(16)
+        .tint(PulseeTheme.brandIndigo)
+    }
+
+    private func quickChip(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(color)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(color.opacity(0.12))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func insertPrefix(_ prefix: String) {
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft = prefix
+        } else if !draft.hasPrefix(prefix) {
+            draft = "\(prefix)\(draft)"
+        }
     }
 }

@@ -738,6 +738,11 @@ public final class PulseeCoordinator: ObservableObject {
         }
     }
 
+    public func moveTask(id: String, to bucket: TaskBucket) {
+        guard let item = tasks.first(where: { $0.id == id }), item.bucket != bucket else { return }
+        moveTask(item, to: bucket)
+    }
+
     public func deleteTask(_ item: TaskItem) {
         guard let database else { return }
         Task {

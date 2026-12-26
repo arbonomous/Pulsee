@@ -31,6 +31,7 @@ struct SettingsView: View {
         }
         .frame(width: 680, height: 520)
         .padding(12)
+        .tint(PulseeTheme.brandIndigo)
     }
 }
 

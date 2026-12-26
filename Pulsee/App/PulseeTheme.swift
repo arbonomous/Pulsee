@@ -9,22 +9,64 @@ public enum MenuBarIconState: Sendable, Equatable {
     case callDetected
 }
 
-/// Centralized Pulsee brand identity: Warm Graphite + Amber / Solar Coral palette,
-/// category hues, custom Sculpted Pulse Wave menu bar vector, duration formatting,
-/// and semantic surface tokens tuned for both Light and Dark macOS appearances.
+/// Centralized Pulsee brand identity: Vibrant Multi-Hue Studio palette inspired by the
+/// Prismatic Glass "P" app icon, semantic category/tab/bucket/priority colors, custom
+/// "P" + spark menu bar vector, Markdown notes renderer, and reusable Studio UI primitives.
 public enum PulseeTheme {
-    // MARK: - Brand Palette
+    // MARK: - Brand Palette (Vibrant Multi-Hue Studio)
 
-    public static let brandAmber = Color(red: 0.96, green: 0.52, blue: 0.20)       // #F58533
-    public static let brandCoral = Color(red: 0.96, green: 0.36, blue: 0.24)       // #F55C3D
-    public static let graphiteDark = Color(red: 0.14, green: 0.13, blue: 0.13)
-    public static let graphiteMid = Color(red: 0.24, green: 0.22, blue: 0.21)
+    public static let brandIndigo = Color(red: 0.36, green: 0.35, blue: 0.92)      // #5C59EB
+    public static let brandViolet = Color(red: 0.54, green: 0.36, blue: 0.94)      // #8A5CF0
+    public static let brandRose = Color(red: 0.96, green: 0.31, blue: 0.45)        // #F54F73
+    public static let brandCoral = Color(red: 0.98, green: 0.40, blue: 0.27)       // #FA6645
+    public static let brandAmber = Color(red: 0.96, green: 0.60, blue: 0.14)       // #F59924
+    public static let brandEmerald = Color(red: 0.09, green: 0.72, blue: 0.50)     // #17B880
+    public static let brandCyan = Color(red: 0.08, green: 0.68, blue: 0.85)        // #14ADD9
+    public static let brandTeal = Color(red: 0.08, green: 0.70, blue: 0.67)        // #14B3AB
 
-    public static let speakerMe = brandAmber
-    public static let speakerThem = Color(red: 0.24, green: 0.62, blue: 0.68)      // #3D9EAD
+    public static let indigoDeep = Color(red: 0.14, green: 0.12, blue: 0.27)       // #231E45
+    public static let indigoMid = Color(red: 0.24, green: 0.19, blue: 0.44)        // #3D3070
+    public static let graphiteDark = Color(red: 0.14, green: 0.13, blue: 0.15)
+    public static let graphiteMid = Color(red: 0.24, green: 0.22, blue: 0.26)
+    public static let slateMuted = Color(red: 0.44, green: 0.50, blue: 0.60)
+
+    public static let speakerMe = Color(red: 0.96, green: 0.48, blue: 0.18)        // #F57B2E
+    public static let speakerThem = brandCyan                                       // #14ADD9
+
+    // MARK: - Studio Gradients
 
     public static let brandGradient = LinearGradient(
-        colors: [brandAmber, brandCoral],
+        colors: [brandCoral, brandAmber],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    public static let prismaticGradient = LinearGradient(
+        colors: [brandRose, brandAmber, brandCyan],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    public static let recordGradient = LinearGradient(
+        colors: [brandRose, brandCoral],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    public static let indigoVioletGradient = LinearGradient(
+        colors: [brandIndigo, brandViolet],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    public static let emeraldTealGradient = LinearGradient(
+        colors: [brandEmerald, brandTeal],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    public static let cyanEmeraldGradient = LinearGradient(
+        colors: [brandCyan, brandEmerald],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
@@ -33,20 +75,78 @@ public enum PulseeTheme {
 
     public static let cardSurface = Color(NSColor.controlBackgroundColor)
     public static let elevatedSurface = Color(NSColor.textBackgroundColor)
-    public static let hairline = Color.primary.opacity(0.08)
+    public static let hairline = Color.primary.opacity(0.09)
     public static let subtleFill = Color.primary.opacity(0.045)
+
+    // MARK: - Semantic Color Mappings
+
+    public static func tabAccent(for tab: MainTab) -> Color {
+        switch tab {
+        case .live: return brandCoral
+        case .timeline: return brandCyan
+        case .tasks: return brandIndigo
+        }
+    }
+
+    public static func tabGradient(for tab: MainTab) -> LinearGradient {
+        switch tab {
+        case .live:
+            return LinearGradient(
+                colors: [brandRose, brandAmber],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        case .timeline:
+            return cyanEmeraldGradient
+        case .tasks:
+            return indigoVioletGradient
+        }
+    }
+
+    public static func bucketColor(for bucket: TaskBucket) -> Color {
+        switch bucket {
+        case .did: return brandEmerald
+        case .doing: return brandAmber
+        case .needToDo: return brandIndigo
+        }
+    }
+
+    public static func priorityColor(for priority: TaskPriority) -> Color {
+        switch priority {
+        case .high: return brandRose
+        case .medium: return brandAmber
+        case .low: return brandCyan
+        }
+    }
+
+    public static func headingAccentColor(for headingText: String) -> Color {
+        let lower = headingText.lowercased()
+        if lower.contains("summary") || lower.contains("overview") {
+            return brandIndigo
+        }
+        if lower.contains("decision") {
+            return brandEmerald
+        }
+        if lower.contains("action") || lower.contains("todo") || lower.contains("next") {
+            return brandCoral
+        }
+        if lower.contains("question") || lower.contains("open") || lower.contains("risk") {
+            return brandViolet
+        }
+        return brandAmber
+    }
 
     // MARK: - Activity Category Colors
 
     public static func categoryColor(for category: ActivityCategory) -> Color {
         switch category {
         case .meeting: return brandAmber
-        case .communication: return brandCoral
-        case .coding: return Color(red: 0.18, green: 0.67, blue: 0.78)
-        case .writing: return Color(red: 0.56, green: 0.41, blue: 0.87)
-        case .browsing: return Color(red: 0.45, green: 0.53, blue: 0.62)
-        case .planning: return Color(red: 0.20, green: 0.70, blue: 0.48)
-        case .other: return .secondary
+        case .communication: return brandRose
+        case .coding: return brandCyan
+        case .writing: return brandViolet
+        case .browsing: return brandIndigo
+        case .planning: return brandEmerald
+        case .other: return slateMuted
         }
     }
 
@@ -69,63 +169,65 @@ public enum PulseeTheme {
         return "\(hours)h \(remainingMinutes)m"
     }
 
-    // MARK: - Custom Sculpted Pulse Wave Menu Bar Icon
+    // MARK: - Custom Sculpted "P" + Spark Menu Bar Icon
 
     public static func menuBarImage(state: MenuBarIconState) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
-            let wave = NSBezierPath()
-            // Sculpted horizontal pulse matching Concept 1 (lead-in -> dip -> crest -> trough -> secondary crest -> lead-out)
-            wave.move(to: NSPoint(x: 1.2, y: 9.0))
-            wave.line(to: NSPoint(x: 4.1, y: 9.0))
-            wave.curve(
-                to: NSPoint(x: 6.2, y: 6.2),
-                controlPoint1: NSPoint(x: 4.9, y: 9.0),
-                controlPoint2: NSPoint(x: 5.5, y: 6.2)
+            // Geometric open-ribbon "P" matching Concept 1 (Prismatic Glass "P")
+            let pPath = NSBezierPath()
+            pPath.move(to: NSPoint(x: 4.4, y: 2.6))
+            pPath.line(to: NSPoint(x: 4.4, y: 10.6))
+            pPath.curve(
+                to: NSPoint(x: 8.6, y: 14.3),
+                controlPoint1: NSPoint(x: 4.4, y: 12.9),
+                controlPoint2: NSPoint(x: 6.2, y: 14.3)
             )
-            wave.curve(
-                to: NSPoint(x: 8.6, y: 14.8),
-                controlPoint1: NSPoint(x: 7.0, y: 6.2),
-                controlPoint2: NSPoint(x: 7.6, y: 14.8)
+            pPath.curve(
+                to: NSPoint(x: 13.0, y: 10.4),
+                controlPoint1: NSPoint(x: 11.2, y: 14.3),
+                controlPoint2: NSPoint(x: 13.0, y: 12.7)
             )
-            wave.curve(
-                to: NSPoint(x: 11.2, y: 3.3),
-                controlPoint1: NSPoint(x: 9.6, y: 14.8),
-                controlPoint2: NSPoint(x: 10.2, y: 3.3)
+            pPath.curve(
+                to: NSPoint(x: 8.2, y: 6.8),
+                controlPoint1: NSPoint(x: 13.0, y: 8.0),
+                controlPoint2: NSPoint(x: 11.0, y: 6.8)
             )
-            wave.curve(
-                to: NSPoint(x: 13.4, y: 11.4),
-                controlPoint1: NSPoint(x: 12.1, y: 3.3),
-                controlPoint2: NSPoint(x: 12.7, y: 11.4)
-            )
-            wave.curve(
-                to: NSPoint(x: 15.0, y: 9.0),
-                controlPoint1: NSPoint(x: 14.0, y: 11.4),
-                controlPoint2: NSPoint(x: 14.4, y: 9.0)
-            )
-            wave.line(to: NSPoint(x: 16.8, y: 9.0))
+            pPath.lineWidth = 2.0
+            pPath.lineCapStyle = .round
+            pPath.lineJoinStyle = .round
 
-            wave.lineWidth = 1.75
-            wave.lineCapStyle = .round
-            wave.lineJoinStyle = .round
+            // Luminous pulse spark centered inside the open loop
+            let spark = NSBezierPath(ovalIn: NSRect(x: 7.95, y: 9.05, width: 3.1, height: 3.1))
 
             switch state {
             case .watching:
                 NSColor.black.setStroke()
-                wave.stroke()
+                pPath.stroke()
+                NSColor.black.setFill()
+                spark.fill()
             case .paused:
-                NSColor.black.withAlphaComponent(0.45).setStroke()
-                wave.stroke()
+                let muted = NSColor.black.withAlphaComponent(0.42)
+                muted.setStroke()
+                pPath.stroke()
+                muted.setFill()
+                spark.fill()
             case .recording:
-                NSColor(red: 1.0, green: 0.39, blue: 0.23, alpha: 1.0).setStroke()
-                wave.stroke()
-                NSColor(red: 1.0, green: 0.34, blue: 0.20, alpha: 1.0).setFill()
-                NSBezierPath(ovalIn: NSRect(x: 13.6, y: 13.2, width: 3.6, height: 3.6)).fill()
+                let coralRose = NSColor(red: 0.98, green: 0.36, blue: 0.33, alpha: 1.0)
+                coralRose.setStroke()
+                pPath.stroke()
+                NSColor(red: 0.96, green: 0.60, blue: 0.14, alpha: 1.0).setFill()
+                spark.fill()
+                NSColor(red: 0.96, green: 0.31, blue: 0.35, alpha: 1.0).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 13.8, y: 13.4, width: 3.6, height: 3.6)).fill()
             case .callDetected:
-                NSColor(red: 0.16, green: 0.77, blue: 0.40, alpha: 1.0).setStroke()
-                wave.stroke()
-                NSColor(red: 0.16, green: 0.77, blue: 0.40, alpha: 1.0).setFill()
-                NSBezierPath(ovalIn: NSRect(x: 13.6, y: 13.2, width: 3.6, height: 3.6)).fill()
+                let emerald = NSColor(red: 0.09, green: 0.72, blue: 0.50, alpha: 1.0)
+                emerald.setStroke()
+                pPath.stroke()
+                emerald.setFill()
+                spark.fill()
+                emerald.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 13.8, y: 13.4, width: 3.6, height: 3.6)).fill()
             }
             return true
         }
@@ -140,7 +242,34 @@ public enum PulseeTheme {
     }
 }
 
-// MARK: - Brand Icon & Pulse Wave Shape
+// MARK: - Brand Icon & Studio Shapes
+
+struct PulseePrismaticPShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        var path = Path()
+        // Stem from bottom-left up into a smooth open circular loop
+        path.move(to: CGPoint(x: rect.minX + w * 0.25, y: rect.minY + h * 0.84))
+        path.addLine(to: CGPoint(x: rect.minX + w * 0.25, y: rect.minY + h * 0.42))
+        path.addCurve(
+            to: CGPoint(x: rect.minX + w * 0.52, y: rect.minY + h * 0.18),
+            control1: CGPoint(x: rect.minX + w * 0.25, y: rect.minY + h * 0.26),
+            control2: CGPoint(x: rect.minX + w * 0.36, y: rect.minY + h * 0.18)
+        )
+        path.addCurve(
+            to: CGPoint(x: rect.minX + w * 0.77, y: rect.minY + h * 0.43),
+            control1: CGPoint(x: rect.minX + w * 0.68, y: rect.minY + h * 0.18),
+            control2: CGPoint(x: rect.minX + w * 0.77, y: rect.minY + h * 0.28)
+        )
+        path.addCurve(
+            to: CGPoint(x: rect.minX + w * 0.48, y: rect.minY + h * 0.64),
+            control1: CGPoint(x: rect.minX + w * 0.77, y: rect.minY + h * 0.58),
+            control2: CGPoint(x: rect.minX + w * 0.65, y: rect.minY + h * 0.64)
+        )
+        return path
+    }
+}
 
 struct PulseePulseWaveShape: Shape {
     func path(in rect: CGRect) -> Path {
@@ -204,26 +333,61 @@ struct PulseeBrandIconView: View {
                 RoundedRectangle(cornerRadius: size * 0.2237, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [PulseeTheme.graphiteMid, PulseeTheme.graphiteDark],
-                            startPoint: .top,
-                            endPoint: .bottom
+                            colors: [PulseeTheme.indigoMid, PulseeTheme.indigoDeep],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         )
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: size * 0.2237, style: .continuous)
-                            .stroke(Color.white.opacity(0.14), lineWidth: max(0.5, size * 0.02))
+                            .stroke(Color.white.opacity(0.18), lineWidth: max(0.5, size * 0.02))
                     )
 
-                PulseePulseWaveShape()
+                PulseePrismaticPShape()
                     .stroke(
-                        PulseeTheme.brandGradient,
-                        style: StrokeStyle(lineWidth: max(1.4, size * 0.085), lineCap: .round, lineJoin: .round)
+                        PulseeTheme.prismaticGradient,
+                        style: StrokeStyle(lineWidth: max(1.8, size * 0.11), lineCap: .round, lineJoin: .round)
                     )
-                    .shadow(color: PulseeTheme.brandCoral.opacity(0.55), radius: size * 0.08)
-                    .padding(.horizontal, size * 0.08)
+                    .shadow(color: PulseeTheme.brandRose.opacity(0.45), radius: size * 0.08)
+
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color(red: 1.0, green: 0.96, blue: 0.78), PulseeTheme.brandAmber],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: size * 0.12
+                        )
+                    )
+                    .frame(width: size * 0.15, height: size * 0.15)
+                    .shadow(color: PulseeTheme.brandAmber.opacity(0.65), radius: size * 0.06)
+                    .offset(x: size * 0.02, y: -size * 0.08)
             }
             .frame(width: size, height: size)
         }
+    }
+}
+
+/// Reusable colorful gradient-backed SF Symbol badge used across sidebar nav, headers, and banners.
+struct VibrantIconBadge: View {
+    let systemImage: String
+    let gradient: LinearGradient
+    var size: CGFloat = 24
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .fill(gradient)
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                        .stroke(Color.white.opacity(0.24), lineWidth: 0.5)
+                )
+            Image(systemName: systemImage)
+                .font(.system(size: size * 0.48, weight: .semibold))
+                .foregroundColor(.white)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: Color.black.opacity(0.10), radius: 2, y: 1)
     }
 }
 
@@ -272,28 +436,36 @@ struct RenderedMarkdownNotesView: View {
 
     var body: some View {
         let blocks = MarkdownNoteParser.parseBlocks(markdown)
+        let activeColors = computeBulletColors(blocks)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
                 switch block {
                 case .heading(let level, let text):
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(inlineMarkdown(text))
-                            .font(level <= 2 ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
-                            .foregroundColor(.primary)
+                    let accent = PulseeTheme.headingAccentColor(for: text)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 7) {
+                            Capsule()
+                                .fill(accent)
+                                .frame(width: level <= 2 ? 4 : 3, height: level <= 2 ? 14 : 11)
+                            Text(inlineMarkdown(text))
+                                .font(level <= 2 ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
+                                .foregroundColor(.primary)
+                        }
                         if level <= 2 {
                             Rectangle()
-                                .fill(PulseeTheme.brandAmber.opacity(0.35))
+                                .fill(accent.opacity(0.28))
                                 .frame(height: 1)
                         }
                     }
-                    .padding(.top, idx == 0 ? 0 : 8)
+                    .padding(.top, idx == 0 ? 0 : 10)
 
                 case .bullet(let text):
+                    let bulletColor = activeColors[idx]
                     HStack(alignment: .top, spacing: 8) {
                         Circle()
-                            .fill(PulseeTheme.brandAmber)
-                            .frame(width: 5, height: 5)
-                            .padding(.top, 6)
+                            .fill(bulletColor)
+                            .frame(width: 5.5, height: 5.5)
+                            .padding(.top, 5.5)
                         Text(inlineMarkdown(text))
                             .font(.callout)
                             .foregroundColor(.primary)
@@ -310,6 +482,16 @@ struct RenderedMarkdownNotesView: View {
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func computeBulletColors(_ blocks: [MarkdownBlock]) -> [Color] {
+        var currentAccent = PulseeTheme.brandIndigo
+        return blocks.map { block in
+            if case .heading(_, let text) = block {
+                currentAccent = PulseeTheme.headingAccentColor(for: text)
+            }
+            return currentAccent
+        }
     }
 
     private func inlineMarkdown(_ text: String) -> AttributedString {
@@ -335,14 +517,14 @@ struct PulseAudioVisualizerRow: View {
             Text(label)
                 .font(.caption.weight(.semibold))
                 .foregroundColor(color)
-                .frame(width: 36, alignment: .leading)
+                .frame(width: 38, alignment: .leading)
 
             HStack(spacing: 3) {
                 ForEach(0..<Self.weights.count, id: \.self) { index in
                     let clamped = CGFloat(max(0.0, min(1.0, level)))
                     let barHeight = max(3, 16 * clamped * Self.weights[index])
                     Capsule()
-                        .fill(clamped > 0.03 ? color.opacity(0.45 + 0.55 * Double(clamped)) : Color.secondary.opacity(0.2))
+                        .fill(clamped > 0.03 ? color.opacity(0.45 + 0.55 * Double(clamped)) : Color.secondary.opacity(0.22))
                         .frame(width: 3, height: barHeight)
                         .animation(.easeOut(duration: 0.12), value: level)
                 }

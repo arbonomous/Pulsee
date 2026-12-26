@@ -252,7 +252,7 @@ private struct MeetingPromptPillView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            PulseeBrandIconView(size: 30)
+            PulseeBrandIconView(size: 32)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Call detected in \(meeting.providerName)")
@@ -265,12 +265,19 @@ private struct MeetingPromptPillView: View {
 
             Spacer(minLength: 8)
 
-            Button("Record") {
+            Button {
                 onRecord()
+            } label: {
+                Text("Record")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(PulseeTheme.recordGradient)
+                    .clipShape(Capsule())
+                    .shadow(color: PulseeTheme.brandCoral.opacity(0.28), radius: 3, y: 1)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(PulseeTheme.brandCoral)
-            .controlSize(.small)
+            .buttonStyle(.plain)
 
             Button("Dismiss") {
                 onDismiss()
@@ -281,12 +288,19 @@ private struct MeetingPromptPillView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(Color(NSColor.windowBackgroundColor).opacity(0.96))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(PulseeTheme.brandAmber.opacity(0.32), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [PulseeTheme.brandIndigo.opacity(0.45), PulseeTheme.brandCoral.opacity(0.45)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.25
+                )
         )
     }
 }

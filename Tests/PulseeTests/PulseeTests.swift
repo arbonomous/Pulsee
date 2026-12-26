@@ -658,5 +658,24 @@ final class PulseeTests: XCTestCase {
         XCTAssertTrue(paused.isTemplate)
         XCTAssertFalse(recording.isTemplate)
         XCTAssertFalse(callDetected.isTemplate)
+
+        // Semantic studio helpers return distinct colors across tabs, buckets, priorities, and headings
+        XCTAssertEqual(PulseeTheme.tabAccent(for: .live), PulseeTheme.brandCoral)
+        XCTAssertEqual(PulseeTheme.tabAccent(for: .timeline), PulseeTheme.brandCyan)
+        XCTAssertEqual(PulseeTheme.tabAccent(for: .tasks), PulseeTheme.brandIndigo)
+
+        XCTAssertEqual(PulseeTheme.bucketColor(for: .did), PulseeTheme.brandEmerald)
+        XCTAssertEqual(PulseeTheme.bucketColor(for: .doing), PulseeTheme.brandAmber)
+        XCTAssertEqual(PulseeTheme.bucketColor(for: .needToDo), PulseeTheme.brandIndigo)
+
+        XCTAssertEqual(PulseeTheme.priorityColor(for: .high), PulseeTheme.brandRose)
+        XCTAssertEqual(PulseeTheme.priorityColor(for: .medium), PulseeTheme.brandAmber)
+        XCTAssertEqual(PulseeTheme.priorityColor(for: .low), PulseeTheme.brandCyan)
+
+        XCTAssertEqual(PulseeTheme.headingAccentColor(for: "Summary"), PulseeTheme.brandIndigo)
+        XCTAssertEqual(PulseeTheme.headingAccentColor(for: "Key Decisions"), PulseeTheme.brandEmerald)
+        XCTAssertEqual(PulseeTheme.headingAccentColor(for: "Action Items"), PulseeTheme.brandCoral)
+        XCTAssertEqual(PulseeTheme.headingAccentColor(for: "Open Questions"), PulseeTheme.brandViolet)
+        XCTAssertEqual(PulseeTheme.headingAccentColor(for: "Notes"), PulseeTheme.brandAmber)
     }
 }
