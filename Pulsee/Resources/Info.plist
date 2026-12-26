@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Pulsee</string>
+    <key>CFBundleExecutable</key>
+    <string>Pulsee</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.pulsee.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Pulsee</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSUIElement</key>
+    <false/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Pulsee captures system and meeting audio locally using a Core Audio Process Tap to transcribe remote participants ("Them") completely on-device with no cloud uploads or meeting bots.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Pulsee captures your microphone locally to transcribe your voice ("Me") in meetings and voice notes completely on-device.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Pulsee reads text from your active window on-device when Accessibility text is unavailable. Screenshots are processed in memory via Apple Vision OCR and discarded immediately—never saved to disk.</string>
+    <key>NSSupportsAutomaticTermination</key>
+    <false/>
+    <key>NSSupportsSuddenTermination</key>
+    <false/>
+</dict>
+</plist>

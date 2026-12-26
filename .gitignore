@@ -1,0 +1,23 @@
+# SwiftPM / Xcode build artifacts
+.build/
+.swiftpm/
+build/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+
+# macOS metadata
+.DS_Store
+*.dSYM.zip
+*.dSYM
+
+# Model weights (downloaded at runtime into ~/Library/Application Support/Pulsee/Models/)
+*.gguf
+*.bin
+*.part
+manifest.json
+
+# Local env / signing
+*.mobileprovision
+*.p12
+.env

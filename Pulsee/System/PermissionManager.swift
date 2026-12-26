@@ -1,0 +1,211 @@
+import AppKit
+import ApplicationServices
+import AVFoundation
+import Combine
+import CoreGraphics
+import Foundation
+
+public enum PermissionKind: String, CaseIterable, Identifiable, Sendable {
+    case microphone
+    case systemAudio
+    case screenRecording
+    case accessibility
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .microphone: return "Microphone"
+        case .systemAudio: return "System Audio"
+        case .screenRecording: return "Screen Recording"
+        case .accessibility: return "Accessibility"
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .microphone:
+            return "Captures your voice (\"Me\") locally via AVAudioEngine."
+        case .systemAudio:
+            if #available(macOS 14.2, *) {
+                return "Captures meeting/system audio (\"Them\") via Core Audio Process Tap with no screen recording needed."
+            } else {
+                return "Captures meeting/system audio (\"Them\") via ScreenCaptureKit fallback on macOS 13.0–14.1."
+            }
+        case .screenRecording:
+            return "Used only for event-driven Vision OCR when Accessibility text is unavailable. Images are discarded immediately."
+        case .accessibility:
+            return "Preferred zero-screenshot path to read active window titles and text locally."
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .microphone: return "mic.fill"
+        case .systemAudio: return "speaker.wave.2.fill"
+        case .screenRecording: return "rectangle.dashed.badge.record"
+        case .accessibility: return "accessibility"
+        }
+    }
+}
+
+public enum PermissionStatus: Equatable, Sendable {
+    case granted
+    case denied
+    case notDetermined
+    case promptOnUse
+    case suspectedDenied
+
+    public var label: String {
+        switch self {
+        case .granted: return "Granted"
+        case .denied: return "Denied"
+        case .notDetermined: return "Not Requested"
+        case .promptOnUse: return "Prompts on Capture"
+        case .suspectedDenied: return "Check Permission (Silence Detected)"
+        }
+    }
+
+    public var isUsable: Bool {
+        switch self {
+        case .granted, .promptOnUse: return true
+        case .denied, .notDetermined, .suspectedDenied: return false
+        }
+    }
+}
+
+@MainActor
+public final class PermissionManager: ObservableObject {
+    @Published public private(set) var microphoneStatus: PermissionStatus = .notDetermined
+    @Published public private(set) var systemAudioStatus: PermissionStatus = .promptOnUse
+    @Published public private(set) var screenRecordingStatus: PermissionStatus = .notDetermined
+    @Published public private(set) var accessibilityStatus: PermissionStatus = .notDetermined
+
+    private var activationObserver: NSObjectProtocol?
+    private var observedLiveSystemAudio = false
+    private var suspectedSystemAudioDenied = false
+
+    public init() {
+        refreshAll()
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshAll()
+            }
+        }
+    }
+
+    deinit {
+        if let observer = activationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    public func status(for kind: PermissionKind) -> PermissionStatus {
+        switch kind {
+        case .microphone: return microphoneStatus
+        case .systemAudio: return systemAudioStatus
+        case .screenRecording: return screenRecordingStatus
+        case .accessibility: return accessibilityStatus
+        }
+    }
+
+    public func refreshAll() {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            microphoneStatus = .granted
+        case .denied, .restricted:
+            microphoneStatus = .denied
+        case .notDetermined:
+            microphoneStatus = .notDetermined
+        @unknown default:
+            microphoneStatus = .notDetermined
+        }
+
+        let screenGranted = CGPreflightScreenCaptureAccess()
+        screenRecordingStatus = screenGranted ? .granted : .notDetermined
+
+        let axGranted = AXIsProcessTrusted()
+        accessibilityStatus = axGranted ? .granted : .notDetermined
+
+        if #available(macOS 14.2, *) {
+            if observedLiveSystemAudio {
+                systemAudioStatus = .granted
+            } else if suspectedSystemAudioDenied {
+                systemAudioStatus = .suspectedDenied
+            } else {
+                systemAudioStatus = .promptOnUse
+            }
+        } else {
+            systemAudioStatus = screenRecordingStatus
+        }
+    }
+
+    public func markSystemAudioActive() {
+        observedLiveSystemAudio = true
+        suspectedSystemAudioDenied = false
+        if #available(macOS 14.2, *) {
+            systemAudioStatus = .granted
+        }
+    }
+
+    public func markSystemAudioSuspectedDenied() {
+        if !observedLiveSystemAudio {
+            suspectedSystemAudioDenied = true
+            if #available(macOS 14.2, *) {
+                systemAudioStatus = .suspectedDenied
+            }
+        }
+    }
+
+    public func requestAccess(for kind: PermissionKind) async {
+        switch kind {
+        case .microphone:
+            let granted = await AVCaptureDevice.requestAccess(for: .audio)
+            microphoneStatus = granted ? .granted : .denied
+        case .accessibility:
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            let trusted = AXIsProcessTrustedWithOptions(options)
+            accessibilityStatus = trusted ? .granted : .notDetermined
+        case .screenRecording:
+            let granted = CGRequestScreenCaptureAccess()
+            screenRecordingStatus = granted ? .granted : .denied
+            if #unavailable(macOS 14.2) {
+                systemAudioStatus = screenRecordingStatus
+            }
+        case .systemAudio:
+            if #available(macOS 14.2, *) {
+                openSystemSettings(for: .systemAudio)
+            } else {
+                let granted = CGRequestScreenCaptureAccess()
+                screenRecordingStatus = granted ? .granted : .denied
+                systemAudioStatus = screenRecordingStatus
+            }
+        }
+    }
+
+    public func openSystemSettings(for kind: PermissionKind) {
+        let urlString: String
+        switch kind {
+        case .microphone:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        case .systemAudio:
+            if #available(macOS 14.2, *) {
+                urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
+            } else {
+                urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+        case .screenRecording:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        case .accessibility:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        }
+
+        if let url = URL(string: urlString) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}

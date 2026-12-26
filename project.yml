@@ -1,0 +1,83 @@
+name: Pulsee
+options:
+  bundleIdPrefix: com.pulsee
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+packages:
+  PulseeBridges:
+    path: Bridges
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+    ARCHS: "arm64 x86_64"
+    ONLY_ACTIVE_ARCH: NO
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+targets:
+  Pulsee:
+    type: application
+    platform: macOS
+    sources:
+      - path: Pulsee
+        excludes:
+          - "Resources/Info.plist"
+          - "Resources/Pulsee.entitlements"
+    info:
+      path: Pulsee/Resources/Info.plist
+    entitlements:
+      path: Pulsee/Resources/Pulsee.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: Pulsee
+        PRODUCT_BUNDLE_IDENTIFIER: com.pulsee.app
+        INFOPLIST_FILE: Pulsee/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Pulsee/Resources/Pulsee.entitlements
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+        COMBINE_HIDPI_IMAGES: YES
+    dependencies:
+      - package: PulseeBridges
+        product: PulseeWhisperBridge
+      - package: PulseeBridges
+        product: PulseeLlamaBridge
+      - sdk: AppKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreAudio.framework
+      - sdk: ScreenCaptureKit.framework
+      - sdk: Vision.framework
+      - sdk: ApplicationServices.framework
+      - sdk: IOKit.framework
+      - sdk: Accelerate.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: libsqlite3.tbd
+  PulseeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/PulseeTests
+    dependencies:
+      - target: Pulsee
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pulsee.app.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pulsee.app/Contents/MacOS/Pulsee"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  Pulsee:
+    build:
+      targets:
+        Pulsee: all
+        PulseeTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PulseeTests
+    archive:
+      config: Release
