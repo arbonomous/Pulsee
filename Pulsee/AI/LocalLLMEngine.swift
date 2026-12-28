@@ -186,7 +186,94 @@ public actor LocalLLMEngine {
         )
     }
 
+    // MARK: - Grounded Ask Pulsee Memory Chat
+
+    public func answerMemoryQuestion(
+        question: String,
+        history: [(role: String, text: String)],
+        citations: [MemoryCitation],
+        timeScopeLabel: String,
+        tierConfig: TierConfiguration,
+        modelURL: URL,
+        onToken: @escaping @Sendable (String) -> Void
+    ) throws -> String {
+        isGenerating = true
+        defer {
+            isGenerating = false
+            if tierConfig.unloadLLMAfterPass {
+                unload()
+            } else {
+                scheduleIdleUnload()
+            }
+        }
+
+        let ctx = try ensureContext(modelURL: modelURL, tierConfig: tierConfig)
+
+        let systemPrompt = """
+        You are Pulsee, a private on-device memory assistant.
+        Answer the user's question in crisp, helpful Markdown using ONLY the provided numbered sources [1]..[N] and recent conversation turns.
+        Cite specific facts inline with bracketed numbers like [1] or [2].
+        Do not invent facts or people not grounded in the sources.
+        If nothing relevant appears in the sources, say so plainly and suggest switching the time scope (for example, 7 Days or All Time).
+        """
+
+        let charBudget = max(2_200, Int(tierConfig.llmContextSize) * 2)
+        let userPrompt = Self.buildAskUserPrompt(
+            question: question,
+            history: history,
+            citations: citations,
+            timeScopeLabel: timeScopeLabel,
+            maxChars: charBudget
+        )
+
+        return try ctx.generate(
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            maxTokens: tierConfig.llmMaxTokens,
+            temperature: 0.25,
+            onToken: onToken
+        )
+    }
+
     // MARK: - Prompt Builders
+
+    private static func buildAskUserPrompt(
+        question: String,
+        history: [(role: String, text: String)],
+        citations: [MemoryCitation],
+        timeScopeLabel: String,
+        maxChars: Int
+    ) -> String {
+        var sections: [String] = ["TIME SCOPE: \(timeScopeLabel)"]
+
+        let recentTurns = history.suffix(4)
+        if !recentTurns.isEmpty {
+            let lines = recentTurns.map { turn in
+                let label = turn.role.lowercased() == "user" ? "User" : "Assistant"
+                return "\(label): \(String(turn.text.prefix(400)))"
+            }
+            sections.append("RECENT CONVERSATION:\n" + lines.joined(separator: "\n"))
+        }
+
+        if !citations.isEmpty {
+            let sourceLines = citations.map { citation in
+                let excerpt = citation.excerpt
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let clipped = String(excerpt.prefix(280))
+                return "[\(citation.index)] [\(citation.sourceDisplayName) | \(citation.subtitle)] \(citation.title) — \(clipped)"
+            }
+            sections.append("SOURCES:\n" + sourceLines.joined(separator: "\n"))
+        }
+
+        let questionBlock = "USER QUESTION: \(question)"
+        let combinedContext = sections.joined(separator: "\n\n")
+        let remainingBudget = max(400, maxChars - questionBlock.count - 4)
+        if combinedContext.count <= remainingBudget {
+            return "\(combinedContext)\n\n\(questionBlock)"
+        }
+        return "\(String(combinedContext.suffix(remainingBudget)))\n\n\(questionBlock)"
+    }
 
     private static func buildRollupUserPrompt(
         transcripts: [TranscriptChunk],

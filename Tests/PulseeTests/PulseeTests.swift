@@ -665,6 +665,14 @@ final class PulseeTests: XCTestCase {
         XCTAssertEqual(PulseeTheme.tabAccent(for: .live), PulseeTheme.brandCoral)
         XCTAssertEqual(PulseeTheme.tabAccent(for: .timeline), PulseeTheme.brandCyan)
         XCTAssertEqual(PulseeTheme.tabAccent(for: .tasks), PulseeTheme.brandIndigo)
+        XCTAssertEqual(PulseeTheme.tabAccent(for: .ask), PulseeTheme.brandViolet)
+
+        XCTAssertEqual(PulseeTheme.sourceAccent(for: "calendar"), PulseeTheme.brandViolet)
+        XCTAssertEqual(PulseeTheme.sourceAccent(for: "transcript"), PulseeTheme.brandCoral)
+        XCTAssertEqual(PulseeTheme.sourceAccent(for: "screen"), PulseeTheme.brandEmerald)
+        XCTAssertEqual(PulseeTheme.sourceAccent(for: "activity"), PulseeTheme.brandCyan)
+        XCTAssertEqual(PulseeTheme.sourceAccent(for: "task"), PulseeTheme.brandIndigo)
+        XCTAssertEqual(PulseeTheme.sourceAccent(for: "scratchpad"), PulseeTheme.brandAmber)
 
         XCTAssertEqual(PulseeTheme.bucketColor(for: .did), PulseeTheme.brandEmerald)
         XCTAssertEqual(PulseeTheme.bucketColor(for: .doing), PulseeTheme.brandAmber)
@@ -679,5 +687,226 @@ final class PulseeTests: XCTestCase {
         XCTAssertEqual(PulseeTheme.headingAccentColor(for: "Action Items"), PulseeTheme.brandCoral)
         XCTAssertEqual(PulseeTheme.headingAccentColor(for: "Open Questions"), PulseeTheme.brandViolet)
         XCTAssertEqual(PulseeTheme.headingAccentColor(for: "Notes"), PulseeTheme.brandAmber)
+    }
+
+    func testCalendarSmartMeetingFilteringAndFormatting() {
+        // Excluded calendars
+        XCTAssertTrue(CalendarManager.isExcludedCalendar(title: "US Holidays", isBirthdayOrSubscription: false))
+        XCTAssertTrue(CalendarManager.isExcludedCalendar(title: "Birthdays", isBirthdayOrSubscription: true))
+        XCTAssertTrue(CalendarManager.isExcludedCalendar(title: "Siri Suggestions", isBirthdayOrSubscription: false))
+        XCTAssertFalse(CalendarManager.isExcludedCalendar(title: "Work", isBirthdayOrSubscription: false))
+
+        // Video link extraction
+        let zoomURL = CalendarManager.extractVideoMeetingURL(
+            url: URL(string: "https://us02web.zoom.us/j/123456789"),
+            location: nil,
+            notes: nil
+        )
+        XCTAssertEqual(zoomURL?.host, "us02web.zoom.us")
+
+        let meetURL = CalendarManager.extractVideoMeetingURL(
+            url: nil,
+            location: "Join: https://meet.google.com/abc-defg-hij",
+            notes: nil
+        )
+        XCTAssertEqual(meetURL?.host, "meet.google.com")
+
+        let teamsURL = CalendarManager.extractVideoMeetingURL(
+            url: nil,
+            location: "Conference Room B",
+            notes: "Link https://teams.microsoft.com/l/meetup-join/19%3ameeting"
+        )
+        XCTAssertEqual(teamsURL?.host, "teams.microsoft.com")
+
+        XCTAssertNil(CalendarManager.extractVideoMeetingURL(url: nil, location: "Coffee shop", notes: "See https://example.com"))
+
+        // Smart meeting filter
+        XCTAssertFalse(CalendarManager.isSmartMeeting(isAllDay: true, attendeeCount: 5, videoURL: zoomURL))
+        XCTAssertFalse(CalendarManager.isSmartMeeting(isAllDay: false, attendeeCount: 1, videoURL: nil))
+        XCTAssertTrue(CalendarManager.isSmartMeeting(isAllDay: false, attendeeCount: 2, videoURL: nil))
+        XCTAssertTrue(CalendarManager.isSmartMeeting(isAllDay: false, attendeeCount: 0, videoURL: meetURL))
+
+        // Title formatting
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let solo = CalendarMeetingEvent(id: "e0", title: "Weekly Sync", startDate: base, endDate: base.addingTimeInterval(1800))
+        let duo = CalendarMeetingEvent(id: "e1", title: "Design Review", startDate: base, endDate: base.addingTimeInterval(1800), attendeeNames: ["Alice", "Bob"])
+        let quad = CalendarMeetingEvent(id: "e2", title: "All Hands", startDate: base, endDate: base.addingTimeInterval(1800), attendeeNames: ["Alice", "Bob", "Carol", "Dave"])
+        XCTAssertEqual(CalendarManager.formattedSessionTitle(for: solo), "Weekly Sync")
+        XCTAssertEqual(CalendarManager.formattedSessionTitle(for: duo), "Design Review (Alice, Bob)")
+        XCTAssertEqual(CalendarManager.formattedSessionTitle(for: quad), "All Hands (Alice, Bob +2)")
+
+        // Active / imminent & next upcoming
+        let focus = CalendarMeetingEvent(
+            id: "focus",
+            title: "Focus Time",
+            startDate: base.addingTimeInterval(300),
+            endDate: base.addingTimeInterval(2100),
+            attendeeNames: [],
+            videoURL: nil,
+            isSmartMeeting: false
+        )
+        let upcomingCall = CalendarMeetingEvent(
+            id: "call",
+            title: "Standup",
+            startDate: base.addingTimeInterval(60),
+            endDate: base.addingTimeInterval(1860),
+            attendeeNames: ["Alice", "Bob"],
+            videoURL: zoomURL,
+            isSmartMeeting: true
+        )
+        let pastCall = CalendarMeetingEvent(
+            id: "past",
+            title: "Retro",
+            startDate: base.addingTimeInterval(-3600),
+            endDate: base.addingTimeInterval(-1800),
+            attendeeNames: ["Alice", "Bob"],
+            videoURL: zoomURL,
+            isSmartMeeting: true
+        )
+        XCTAssertEqual(CalendarManager.activeOrImminentMeeting(in: [pastCall, focus, upcomingCall], at: base, leadMinutes: 1.5)?.id, "call")
+        XCTAssertEqual(CalendarManager.nextUpcomingMeeting(in: [pastCall, focus, upcomingCall], at: base)?.id, "call")
+        XCTAssertNil(CalendarManager.activeOrImminentMeeting(in: [pastCall, focus], at: base, leadMinutes: 1.5))
+    }
+
+    func testAskPulseeTermExtractionHeuristicAndRelaxedSearch() async throws {
+        // Term extraction
+        let terms = AskPulseeEngine.extractSearchTerms(from: "What did we discuss with Alice about the onboarding checklist and onboarding?")
+        XCTAssertTrue(terms.contains("discuss"))
+        XCTAssertTrue(terms.contains("alice"))
+        XCTAssertTrue(terms.contains("onboarding"))
+        XCTAssertTrue(terms.contains("checklist"))
+        XCTAssertFalse(terms.contains("the"))
+        XCTAssertFalse(terms.contains("what"))
+        XCTAssertEqual(terms.filter { $0 == "onboarding" }.count, 1)
+
+        // Date range widening on "yesterday"
+        let now = Date(timeIntervalSince1970: 1_700_100_000)
+        let todayRange = AskPulseeEngine.dateRange(for: .today, question: "Summarize today", now: now)
+        let yesterdayRange = AskPulseeEngine.dateRange(for: .today, question: "What happened yesterday?", now: now)
+        let allRange = AskPulseeEngine.dateRange(for: .allTime, question: "Anything", now: now)
+        XCTAssertNotNil(todayRange.start)
+        XCTAssertNotNil(yesterdayRange.start)
+        if let tStart = todayRange.start, let yStart = yesterdayRange.start {
+            XCTAssertLessThan(yStart, tStart)
+        }
+        XCTAssertNil(allRange.start)
+        XCTAssertNil(allRange.end)
+
+        // Relaxed FTS5 query builder
+        XCTAssertEqual(DatabaseManager.sanitizeRelaxedFTSQuery(["alpha", "beta-2"]), "\"alpha\"* OR \"beta\"* OR \"2\"*")
+        XCTAssertEqual(DatabaseManager.sanitizeRelaxedFTSQuery([]), "")
+
+        // Heuristic answer formatting
+        let emptyAnswer = AskPulseeEngine.buildHeuristicAnswer(question: "budget", scope: .today, citations: [])
+        XCTAssertTrue(emptyAnswer.contains("7 Days"))
+        let sampleCitation = MemoryCitation(
+            index: 1,
+            sourceType: "activity",
+            sourceId: "card-1",
+            title: "Reviewing PR",
+            subtitle: "Xcode · 10:00",
+            excerpt: "Fixed onboarding checklist layout.",
+            occurredAt: now
+        )
+        let groundedAnswer = AskPulseeEngine.buildHeuristicAnswer(question: "onboarding", scope: .today, citations: [sampleCitation])
+        XCTAssertTrue(groundedAnswer.contains("Reviewing PR"))
+        XCTAssertTrue(groundedAnswer.contains("[1]"))
+
+        // Database relaxed OR search + navigation resolver across all source types
+        let db = try DatabaseManager(inMemory: true)
+        let session = CaptureSession(id: "s-nav", startedAt: now, mode: .full, title: "Planning Call")
+        try await db.createSession(session)
+
+        let tx = TranscriptChunk(
+            id: "tx-nav",
+            sessionId: "s-nav",
+            speaker: .them,
+            text: "Let's ship the onboarding checklist by Friday.",
+            startedAt: now,
+            endedAt: now.addingTimeInterval(5)
+        )
+        try await db.insertTranscript(tx)
+
+        let noteSession = ScratchpadNote(id: "note-s", sessionId: "s-nav", content: "Action: confirm roadmap", createdAt: now)
+        let noteLive = ScratchpadNote(id: "note-l", sessionId: nil, content: "Quick unattached idea", createdAt: now)
+        try await db.insertScratchpadNote(noteSession)
+        try await db.insertScratchpadNote(noteLive)
+
+        let screen = ScreenEvent(
+            id: "scr-nav",
+            sessionId: nil,
+            appBundleId: "com.apple.mail",
+            appName: "Mail",
+            windowTitle: "Quarterly Budget",
+            displayId: 1,
+            extractedText: "Approved budget numbers for Q1.",
+            extractionSource: .accessibility,
+            contentHash: "h-nav",
+            capturedAt: now
+        )
+        try await db.insertScreenEvent(screen)
+
+        let card = ActivityCard(
+            id: "card-nav",
+            sessionId: "s-nav",
+            title: "Budget & Onboarding Sync",
+            summary: "Aligned on timeline.",
+            category: .meeting,
+            primaryApp: "Zoom",
+            startedAt: now,
+            endedAt: now.addingTimeInterval(900),
+            sourceCount: 2
+        )
+        try await db.insertActivityCard(card)
+
+        let task = TaskItem(id: "task-nav", title: "Send budget memo", bucket: .doing, priority: .high)
+        try await db.upsertTaskItem(task)
+
+        let orHits = try await db.searchAnyKeyword(
+            terms: ["checklist", "budget"],
+            since: now.addingTimeInterval(-60),
+            until: now.addingTimeInterval(60),
+            limit: 10
+        )
+        XCTAssertTrue(orHits.contains { $0.sourceType == "transcript" && $0.sourceId == "tx-nav" })
+        XCTAssertTrue(orHits.contains { $0.sourceType == "screen" && $0.sourceId == "scr-nav" })
+
+        let outOfRange = try await db.searchAnyKeyword(
+            terms: ["checklist", "budget"],
+            since: now.addingTimeInterval(3600),
+            until: now.addingTimeInterval(7200),
+            limit: 10
+        )
+        XCTAssertTrue(outOfRange.isEmpty)
+
+        // Navigation target resolver checks
+        let txTarget = try await db.resolveNavigationTarget(sourceType: "transcript", sourceId: "tx-nav")
+        XCTAssertEqual(txTarget, .session(sessionId: "s-nav", highlightTranscriptId: "tx-nav", highlightScratchpadId: nil))
+
+        let noteSessionTarget = try await db.resolveNavigationTarget(sourceType: "scratchpad", sourceId: "note-s")
+        XCTAssertEqual(noteSessionTarget, .session(sessionId: "s-nav", highlightTranscriptId: nil, highlightScratchpadId: "note-s"))
+
+        let noteLiveTarget = try await db.resolveNavigationTarget(sourceType: "scratchpad", sourceId: "note-l")
+        XCTAssertEqual(noteLiveTarget, .liveScratchpad(noteId: "note-l"))
+
+        let screenTarget = try await db.resolveNavigationTarget(sourceType: "screen", sourceId: "scr-nav")
+        if case .liveScreen(let eid, let sid, _) = screenTarget {
+            XCTAssertEqual(eid, "scr-nav")
+            XCTAssertNil(sid)
+        } else {
+            XCTFail("Expected liveScreen target, got \(String(describing: screenTarget))")
+        }
+
+        let cardTarget = try await db.resolveNavigationTarget(sourceType: "activity", sourceId: "card-nav")
+        if case .timelineCard(let cid, _) = cardTarget {
+            XCTAssertEqual(cid, "card-nav")
+        } else {
+            XCTFail("Expected timelineCard target, got \(String(describing: cardTarget))")
+        }
+
+        let taskTarget = try await db.resolveNavigationTarget(sourceType: "task", sourceId: "task-nav")
+        XCTAssertEqual(taskTarget, .task(taskId: "task-nav", bucket: .doing))
+
+        await db.close()
     }
 }

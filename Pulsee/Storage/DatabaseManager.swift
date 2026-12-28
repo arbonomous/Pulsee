@@ -651,6 +651,34 @@ public actor DatabaseManager {
         return results
     }
 
+    public func fetchScratchpadNotes(from start: Date, to end: Date, limit: Int = 40) throws -> [ScratchpadNote] {
+        let sql = """
+        SELECT id, session_id, content, created_at
+        FROM scratchpad_notes
+        WHERE created_at >= ? AND created_at <= ?
+        ORDER BY created_at DESC
+        LIMIT ?;
+        """
+        let stmt = try prepare(sql)
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, start.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 2, end.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 3, Int32(limit))
+
+        var results: [ScratchpadNote] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            results.append(
+                ScratchpadNote(
+                    id: readText(stmt, index: 0),
+                    sessionId: readOptionalText(stmt, index: 1),
+                    content: readText(stmt, index: 2),
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3))
+                )
+            )
+        }
+        return results
+    }
+
     // MARK: - Activity Cards
 
     public func insertActivityCard(_ card: ActivityCard) throws {
@@ -709,6 +737,39 @@ public actor DatabaseManager {
             sqlite3_bind_double(stmt, idx, endTs); idx += 1
         }
         sqlite3_bind_int(stmt, idx, Int32(limit))
+
+        var results: [ActivityCard] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            results.append(
+                ActivityCard(
+                    id: readText(stmt, index: 0),
+                    sessionId: readOptionalText(stmt, index: 1),
+                    title: readText(stmt, index: 2),
+                    summary: readText(stmt, index: 3),
+                    category: ActivityCategory(rawValue: readText(stmt, index: 4)) ?? .other,
+                    primaryApp: readText(stmt, index: 5),
+                    startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 6)),
+                    endedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 7)),
+                    sourceCount: Int(sqlite3_column_int(stmt, 8))
+                )
+            )
+        }
+        return results
+    }
+
+    public func fetchActivityCards(from start: Date, to end: Date, limit: Int = 40) throws -> [ActivityCard] {
+        let sql = """
+        SELECT id, session_id, title, summary, category, primary_app, started_at, ended_at, source_count
+        FROM activity_cards
+        WHERE started_at >= ? AND started_at <= ?
+        ORDER BY started_at DESC
+        LIMIT ?;
+        """
+        let stmt = try prepare(sql)
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, start.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 2, end.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 3, Int32(limit))
 
         var results: [ActivityCard] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
@@ -1036,6 +1097,136 @@ public actor DatabaseManager {
             )
         }
         return results
+    }
+
+    public static func sanitizeRelaxedFTSQuery(_ terms: [String]) -> String {
+        let cleaned = terms
+            .flatMap { $0.components(separatedBy: CharacterSet.alphanumerics.inverted) }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return "" }
+        return cleaned.map { "\"\($0)\"*" }.joined(separator: " OR ")
+    }
+
+    public func searchAnyKeyword(
+        terms: [String],
+        since: Date? = nil,
+        until: Date? = nil,
+        limit: Int = 25
+    ) throws -> [SearchResult] {
+        let ftsQuery = Self.sanitizeRelaxedFTSQuery(terms)
+        guard !ftsQuery.isEmpty else { return [] }
+
+        var sql = """
+        SELECT
+            source_type,
+            source_id,
+            title,
+            snippet(pulsee_fts, 3, '«', '»', '…', 20),
+            speaker_or_app,
+            occurred_at,
+            bm25(pulsee_fts) AS rank
+        FROM pulsee_fts
+        WHERE pulsee_fts MATCH ?
+        """
+        if since != nil {
+            sql += " AND occurred_at >= ?"
+        }
+        if until != nil {
+            sql += " AND occurred_at <= ?"
+        }
+        sql += " ORDER BY rank ASC LIMIT ?;"
+
+        let stmt = try prepare(sql)
+        defer { sqlite3_finalize(stmt) }
+        var idx: Int32 = 1
+        bindText(stmt, index: idx, value: ftsQuery); idx += 1
+        if let since {
+            sqlite3_bind_double(stmt, idx, since.timeIntervalSince1970); idx += 1
+        }
+        if let until {
+            sqlite3_bind_double(stmt, idx, until.timeIntervalSince1970); idx += 1
+        }
+        sqlite3_bind_int(stmt, idx, Int32(limit))
+
+        var results: [SearchResult] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            results.append(
+                SearchResult(
+                    sourceType: readText(stmt, index: 0),
+                    sourceId: readText(stmt, index: 1),
+                    title: readText(stmt, index: 2),
+                    snippet: readText(stmt, index: 3),
+                    speakerOrApp: readText(stmt, index: 4),
+                    occurredAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5)),
+                    rank: sqlite3_column_double(stmt, 6)
+                )
+            )
+        }
+        return results
+    }
+
+    public func resolveNavigationTarget(sourceType: String, sourceId: String) throws -> SearchNavigationTarget? {
+        switch sourceType.lowercased() {
+        case "transcript":
+            let stmt = try prepare("SELECT session_id FROM transcript_chunks WHERE id = ? LIMIT 1;")
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, index: 1, value: sourceId)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                let sid = readText(stmt, index: 0)
+                return .session(sessionId: sid, highlightTranscriptId: sourceId, highlightScratchpadId: nil)
+            }
+            return nil
+
+        case "scratchpad":
+            let stmt = try prepare("SELECT session_id FROM scratchpad_notes WHERE id = ? LIMIT 1;")
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, index: 1, value: sourceId)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                if let sid = readOptionalText(stmt, index: 0), !sid.isEmpty {
+                    return .session(sessionId: sid, highlightTranscriptId: nil, highlightScratchpadId: sourceId)
+                }
+                return .liveScratchpad(noteId: sourceId)
+            }
+            return nil
+
+        case "screen":
+            let stmt = try prepare("SELECT session_id, captured_at FROM screen_events WHERE id = ? LIMIT 1;")
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, index: 1, value: sourceId)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                let sid = readOptionalText(stmt, index: 0)
+                let date = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1))
+                return .liveScreen(eventId: sourceId, sessionId: sid, occurredAt: date)
+            }
+            return nil
+
+        case "activity":
+            let stmt = try prepare("SELECT started_at FROM activity_cards WHERE id = ? LIMIT 1;")
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, index: 1, value: sourceId)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                let date = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0))
+                return .timelineCard(cardId: sourceId, date: date)
+            }
+            return nil
+
+        case "task":
+            let stmt = try prepare("SELECT bucket FROM task_items WHERE id = ? LIMIT 1;")
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, index: 1, value: sourceId)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                let bucket = TaskBucket(rawValue: readText(stmt, index: 0)) ?? .needToDo
+                return .task(taskId: sourceId, bucket: bucket)
+            }
+            return nil
+
+        case "calendar":
+            return nil
+
+        default:
+            return nil
+        }
     }
 
     // MARK: - Export & Maintenance

@@ -97,7 +97,7 @@ struct OnboardingView: View {
                         && permissionManager.microphoneStatus == .granted
                 ) {
                     VStack(spacing: 8) {
-                        ForEach([PermissionKind.accessibility, .screenRecording, .microphone, .systemAudio]) { kind in
+                        ForEach([PermissionKind.accessibility, .screenRecording, .microphone, .systemAudio, .calendar]) { kind in
                             let status = permissionManager.status(for: kind)
                             HStack(spacing: 10) {
                                 Image(systemName: kind.systemImage)
@@ -136,7 +136,7 @@ struct OnboardingView: View {
                                 }
                                 .controlSize(.small)
                             }
-                            if kind != .systemAudio {
+                            if kind != .calendar {
                                 Divider()
                             }
                         }
@@ -174,6 +174,7 @@ struct OnboardingView: View {
                         }
                         Toggle("Auto-start passive Screen Tracking on launch", isOn: $coordinator.autoStartScreenTracking)
                         Toggle("Prompt to record when a meeting/call is detected", isOn: $coordinator.meetingDetectionEnabled)
+                        Toggle("Prompt 1 min before scheduled Calendar meetings", isOn: $coordinator.calendarPromptsEnabled)
                     }
                     .font(.subheadline)
                 }

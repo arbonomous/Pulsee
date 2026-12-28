@@ -63,6 +63,7 @@ private struct HardwareSettingsTab: View {
                 }
                 Toggle("Auto-start passive Screen Tracking on launch", isOn: $coordinator.autoStartScreenTracking)
                 Toggle("Prompt to record when a meeting/call is detected", isOn: $coordinator.meetingDetectionEnabled)
+                Toggle("Prompt 1 min before scheduled Calendar meetings", isOn: $coordinator.calendarPromptsEnabled)
                 Button("Re-open Setup Checklist") {
                     coordinator.reopenOnboarding()
                 }

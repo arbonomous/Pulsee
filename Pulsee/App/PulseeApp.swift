@@ -48,6 +48,7 @@ struct PulseeApp: App {
                 .environmentObject(coordinator.permissionManager)
                 .environmentObject(coordinator.modelManager)
                 .environmentObject(coordinator.updateManager)
+                .environmentObject(coordinator.calendarManager)
                 .frame(minWidth: 920, minHeight: 580)
                 .onAppear {
                     appDelegate.coordinator = coordinator
@@ -55,6 +56,36 @@ struct PulseeApp: App {
                 }
         }
         .defaultSize(width: 1120, height: 720)
+        .commands {
+            CommandMenu("Navigate") {
+                Button("Ask Pulsee") {
+                    coordinator.openAskPulsee()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+
+                Divider()
+
+                Button("Live / Notes") {
+                    coordinator.selectedMainTab = .live
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Timeline") {
+                    coordinator.selectedMainTab = .timeline
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("Tasks") {
+                    coordinator.selectedMainTab = .tasks
+                }
+                .keyboardShortcut("3", modifiers: .command)
+
+                Button("Ask Pulsee") {
+                    coordinator.selectedMainTab = .ask
+                }
+                .keyboardShortcut("4", modifiers: .command)
+            }
+        }
 
         Window("Quick Scratchpad", id: "scratchpad") {
             QuickScratchpadWindowView()
@@ -70,6 +101,7 @@ struct PulseeApp: App {
                 .environmentObject(coordinator.permissionManager)
                 .environmentObject(coordinator.modelManager)
                 .environmentObject(coordinator.updateManager)
+                .environmentObject(coordinator.calendarManager)
         }
 
         MenuBarExtra {
@@ -79,6 +111,7 @@ struct PulseeApp: App {
                 .environmentObject(coordinator.permissionManager)
                 .environmentObject(coordinator.modelManager)
                 .environmentObject(coordinator.updateManager)
+                .environmentObject(coordinator.calendarManager)
         } label: {
             Image(nsImage: PulseeTheme.menuBarImage(state: menuBarIconState))
         }
@@ -130,6 +163,7 @@ struct MenuBarPopoverView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
     @EnvironmentObject private var hardwareProfiler: HardwareProfiler
     @EnvironmentObject private var updateManager: UpdateManager
+    @EnvironmentObject private var calendarManager: CalendarManager
     @Environment(\.openWindow) private var openWindow
 
     @State private var scratchpadDraft = ""
@@ -345,6 +379,68 @@ struct MenuBarPopoverView: View {
                 .cornerRadius(7)
             }
 
+            // Up Next Calendar Card
+            if let meeting = calendarManager.upcomingMeeting {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "calendar")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(PulseeTheme.brandViolet)
+                        Text(meeting.isInProgress() ? "Happening Now" : "Up Next")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(meeting.isInProgress() ? PulseeTheme.brandEmerald : PulseeTheme.brandViolet)
+                        Spacer()
+                        if meeting.isInProgress() {
+                            Text("Live")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundColor(PulseeTheme.brandEmerald)
+                        } else {
+                            Text(meeting.startDate, style: .relative)
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    Text(meeting.title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        Text(meeting.timeRangeLabel)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        if let videoURL = meeting.videoURL {
+                            Link("Join", destination: videoURL)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(PulseeTheme.brandCyan)
+                        }
+                        if !coordinator.isAudioCapturing {
+                            Button {
+                                let title = CalendarManager.formattedSessionTitle(for: meeting)
+                                Task { await coordinator.startAudioCapture(title: title) }
+                            } label: {
+                                Text("Record")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2.5)
+                                    .background(PulseeTheme.recordGradient)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(9)
+                .background(PulseeTheme.brandViolet.opacity(0.09))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(PulseeTheme.brandViolet.opacity(0.24), lineWidth: 1)
+                )
+            }
+
             // Active Tasks Quick Check-Off
             if !topActiveTasks.isEmpty {
                 Divider()
@@ -459,9 +555,14 @@ struct MenuBarPopoverView: View {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
+                MenuActionRow(title: "Ask Pulsee", systemImage: "sparkles", iconColor: PulseeTheme.brandViolet) {
+                    coordinator.openAskPulsee()
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
                 MenuActionRow(
                     title: coordinator.isRunningRollup ? "Running Rollup…" : "Run Rollup Now",
-                    systemImage: "sparkles",
+                    systemImage: "arrow.triangle.2.circlepath.circle",
                     iconColor: PulseeTheme.brandAmber
                 ) {
                     Task { await coordinator.runRollupNow(force: true) }

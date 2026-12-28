@@ -29,17 +29,20 @@ public final class PulseeCoordinator: ObservableObject {
         static let hasCompletedOnboarding = "pulsee.onboarding.completed"
         static let autoStartScreenTracking = "pulsee.screenTracking.autoStart"
         static let meetingDetectionEnabled = "pulsee.meetingDetection.enabled"
+        static let calendarPromptsEnabled = "pulsee.calendarPrompts.enabled"
     }
 
     public let hardwareProfiler: HardwareProfiler
     public let permissionManager: PermissionManager
     public let modelManager: ModelManager
     public let updateManager: UpdateManager
+    public let calendarManager: CalendarManager
 
     private var database: DatabaseManager?
     private let whisperEngine = WhisperEngine()
     private let llmEngine = LocalLLMEngine()
     private var rollupEngine: RollupEngine?
+    private var askEngine: AskPulseeEngine?
 
     private let systemAudioCapture = SystemAudioCapture()
     private let micAudioCapture = MicAudioCapture()
@@ -64,6 +67,9 @@ public final class PulseeCoordinator: ObservableObject {
                 meetingPromptController.hide()
             }
         }
+    }
+    @Published public var calendarPromptsEnabled: Bool {
+        didSet { userDefaults.set(calendarPromptsEnabled, forKey: DefaultsKey.calendarPromptsEnabled) }
     }
 
     // MARK: - Published UI State
@@ -112,6 +118,19 @@ public final class PulseeCoordinator: ObservableObject {
     @Published public var searchQuery: String = ""
     @Published public private(set) var searchResults: [SearchResult] = []
 
+    // Ask Pulsee chat state
+    @Published public var askMessages: [AskChatMessage] = []
+    @Published public var askTimeScope: AskTimeScope = .today
+    @Published public private(set) var isAskingPulsee = false
+    @Published public var askDraft: String = ""
+
+    // Deep-link highlight state
+    @Published public var requestedLiveFeedSegment: LiveFeedSegmentKind?
+    @Published public var highlightedTaskId: String?
+    @Published public var highlightedActivityCardId: String?
+    @Published public var highlightedTranscriptId: String?
+    @Published public var highlightedScreenEventId: String?
+
     @Published public private(set) var isSynthesizingNotes = false
     @Published public var streamingNotesMarkdown: String = ""
     @Published public private(set) var isRunningRollup = false
@@ -128,7 +147,10 @@ public final class PulseeCoordinator: ObservableObject {
     private var screenStreamTask: Task<Void, Never>?
     private var screenPauseTimerTask: Task<Void, Never>?
     private var searchDebounceTask: Task<Void, Never>?
+    private var askTask: Task<Void, Never>?
+    private var highlightClearTask: Task<Void, Never>?
     private var snoozedMeetings: [String: Date] = [:]
+    private var currentCalendarEventId: String?
     private var cancellables: Set<AnyCancellable> = []
 
     public init(userDefaults: UserDefaults = .standard) {
@@ -145,16 +167,23 @@ public final class PulseeCoordinator: ObservableObject {
         } else {
             self.meetingDetectionEnabled = true
         }
+        if userDefaults.object(forKey: DefaultsKey.calendarPromptsEnabled) != nil {
+            self.calendarPromptsEnabled = userDefaults.bool(forKey: DefaultsKey.calendarPromptsEnabled)
+        } else {
+            self.calendarPromptsEnabled = true
+        }
 
         let profiler = HardwareProfiler(userDefaults: userDefaults)
         let permissions = PermissionManager()
         let models = ModelManager(hardwareProfiler: profiler)
         let updater = UpdateManager(userDefaults: userDefaults)
+        let calendar = CalendarManager()
 
         self.hardwareProfiler = profiler
         self.permissionManager = permissions
         self.modelManager = models
         self.updateManager = updater
+        self.calendarManager = calendar
 
         configureDiagnostics()
         observeHardwareChanges()
@@ -165,10 +194,12 @@ public final class PulseeCoordinator: ObservableObject {
             self.database = db
             let rollup = RollupEngine(database: db, llmEngine: llmEngine)
             self.rollupEngine = rollup
+            self.askEngine = AskPulseeEngine(database: db, llmEngine: llmEngine)
             Task {
                 await self.reloadAllData()
                 await self.startRollupScheduler()
                 self.autoStartScreenTrackingIfEligible()
+                self.calendarManager.refreshAuthorizationAndEvents(selectedDay: self.selectedTimelineDate)
             }
         } catch {
             statusBannerMessage = "Database error: \(error.localizedDescription)"
@@ -362,11 +393,21 @@ public final class PulseeCoordinator: ObservableObject {
         statusBannerMessage = nil
         permissionManager.refreshAll()
 
+        let resolvedTitle: String = {
+            if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return title
+            }
+            if let calMeeting = calendarManager.activeOrImminentMeeting(at: Date(), leadMinutes: 10) {
+                return CalendarManager.formattedSessionTitle(for: calMeeting)
+            }
+            return Self.defaultSessionTitle(prefix: isScreenTracking ? "Session" : "Audio Note")
+        }()
+
         let effectiveMode: CaptureMode = isScreenTracking ? .full : .audioOnly
         let session = CaptureSession(
             startedAt: Date(),
             mode: effectiveMode,
-            title: title ?? Self.defaultSessionTitle(prefix: isScreenTracking ? "Session" : "Audio Note")
+            title: resolvedTitle
         )
 
         do {
@@ -445,6 +486,11 @@ public final class PulseeCoordinator: ObservableObject {
         stopElapsedTimer()
         screenPauseTimerTask?.cancel()
         screenPauseTimerTask = nil
+        askTask?.cancel()
+        askTask = nil
+        highlightClearTask?.cancel()
+        highlightClearTask = nil
+        calendarManager.stop()
         meetingPromptController.hide()
         detectedMeeting = nil
 
@@ -478,9 +524,15 @@ public final class PulseeCoordinator: ObservableObject {
 
     public func acceptDetectedMeeting() {
         guard let meeting = detectedMeeting else { return }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MMM d, HH:mm"
-        let title = "\(meeting.providerName) Call · \(fmt.string(from: Date()))"
+        let title: String
+        if meeting.bundleID == "com.apple.iCal" {
+            title = meeting.windowTitle
+        } else {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "MMM d, HH:mm"
+            title = "\(meeting.providerName) Call · \(fmt.string(from: Date()))"
+        }
+        currentCalendarEventId = nil
         detectedMeeting = nil
         meetingPromptController.hide()
         Task {
@@ -489,7 +541,10 @@ public final class PulseeCoordinator: ObservableObject {
     }
 
     public func dismissDetectedMeeting() {
-        if let meeting = detectedMeeting {
+        if let calID = currentCalendarEventId {
+            snoozedMeetings["cal:\(calID)"] = Date().addingTimeInterval(45 * 60)
+            currentCalendarEventId = nil
+        } else if let meeting = detectedMeeting {
             snoozedMeetings[meeting.id] = Date().addingTimeInterval(45 * 60)
         }
         detectedMeeting = nil
@@ -899,7 +954,117 @@ public final class PulseeCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Search
+    // MARK: - Ask Pulsee (Local Memory Chat)
+
+    public func openAskPulsee(prefill: String? = nil, autoSend: Bool = false) {
+        selectedMainTab = .ask
+        searchQuery = ""
+        searchResults = []
+        if let prefill {
+            let trimmed = prefill.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                askDraft = trimmed
+                if autoSend {
+                    sendAskPrompt(trimmed)
+                }
+            }
+        }
+    }
+
+    public func clearAskChat() {
+        askTask?.cancel()
+        askTask = nil
+        isAskingPulsee = false
+        askMessages = []
+        askDraft = ""
+    }
+
+    public func sendAskPrompt(_ rawPrompt: String? = nil) {
+        let question = (rawPrompt ?? askDraft).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !isAskingPulsee, let askEngine else { return }
+
+        askDraft = ""
+        selectedMainTab = .ask
+        let priorHistory = askMessages
+        let scope = askTimeScope
+        let userMessage = AskChatMessage(role: .user, text: question)
+        let assistantId = UUID().uuidString
+        let placeholder = AskChatMessage(
+            id: assistantId,
+            role: .assistant,
+            text: "",
+            citations: [],
+            usedLLM: false,
+            isStreaming: true
+        )
+
+        askMessages.append(userMessage)
+        askMessages.append(placeholder)
+        isAskingPulsee = true
+
+        let llmURL = modelManager.localURL(for: modelManager.selectedLLMModel)
+        let tierConfig = hardwareProfiler.activeConfiguration
+        let calendarEvents = calendarManager.todayEvents
+
+        askTask?.cancel()
+        askTask = Task { [weak self] in
+            guard let self else { return }
+            let response = await askEngine.ask(
+                question: question,
+                scope: scope,
+                history: priorHistory,
+                calendarEvents: calendarEvents,
+                tierConfig: tierConfig,
+                llmModelURL: llmURL,
+                onCitationsReady: { [weak self] citations in
+                    Task { @MainActor in
+                        guard let self, let idx = self.askMessages.firstIndex(where: { $0.id == assistantId }) else { return }
+                        self.askMessages[idx].citations = citations
+                    }
+                },
+                onToken: { [weak self] token in
+                    Task { @MainActor in
+                        guard let self, let idx = self.askMessages.firstIndex(where: { $0.id == assistantId }) else { return }
+                        self.askMessages[idx].text.append(token)
+                    }
+                }
+            )
+
+            guard !Task.isCancelled else { return }
+            if let idx = self.askMessages.firstIndex(where: { $0.id == assistantId }) {
+                self.askMessages[idx].text = response.answerMarkdown
+                self.askMessages[idx].citations = response.citations
+                self.askMessages[idx].usedLLM = response.usedLLM
+                self.askMessages[idx].isStreaming = false
+            }
+            self.isAskingPulsee = false
+        }
+    }
+
+    public func createTaskFromAskAnswer(_ message: AskChatMessage) {
+        let lines = message.text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+
+        let rawCandidate = lines.first(where: { $0.hasPrefix("- ") || $0.hasPrefix("* ") }) ?? lines.first ?? "Follow up from Ask Pulsee"
+        let cleaned = rawCandidate
+            .replacingOccurrences(of: "- ", with: "")
+            .replacingOccurrences(of: "* ", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: #"\s*\[[0-9]+\]"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = String(cleaned.prefix(90))
+        addManualTask(
+            title: title.isEmpty ? "Follow up from Ask Pulsee" : title,
+            details: String(message.text.prefix(240)),
+            bucket: .needToDo,
+            priority: .medium
+        )
+        statusBannerMessage = "Added task to Need to Do: \(title)"
+    }
+
+    // MARK: - Search & Deep-Link Navigation
 
     public func updateSearch(query: String) {
         searchDebounceTask?.cancel()
@@ -916,6 +1081,105 @@ public final class PulseeCoordinator: ObservableObject {
             let hits = (try? await database.search(query: trimmed, limit: 60)) ?? []
             await MainActor.run {
                 self?.searchResults = hits
+            }
+        }
+    }
+
+    public func openSearchResult(_ result: SearchResult) {
+        Task {
+            await navigateToRecord(sourceType: result.sourceType, sourceId: result.sourceId, occurredAt: result.occurredAt)
+        }
+    }
+
+    public func openCitation(_ citation: MemoryCitation) {
+        Task {
+            await navigateToRecord(sourceType: citation.sourceType, sourceId: citation.sourceId, occurredAt: citation.occurredAt)
+        }
+    }
+
+    private func navigateToRecord(sourceType: String, sourceId: String, occurredAt: Date) async {
+        searchQuery = ""
+        searchResults = []
+
+        if sourceType.lowercased() == "calendar" {
+            selectedMainTab = .timeline
+            selectedTimelineDate = occurredAt
+            await reloadActivityCards()
+            return
+        }
+
+        guard let database else { return }
+        guard let target = try? await database.resolveNavigationTarget(sourceType: sourceType, sourceId: sourceId) else {
+            statusBannerMessage = "Could not locate original record."
+            return
+        }
+
+        switch target {
+        case .session(let sid, let txId, _):
+            selectedMainTab = .live
+            if let match = sessions.first(where: { $0.id == sid }) {
+                await selectSession(match)
+            } else {
+                await selectSession(nil)
+            }
+            requestedLiveFeedSegment = .transcript
+            highlightedTranscriptId = txId
+            scheduleHighlightClear()
+
+        case .liveScreen(let eventId, let sid, _):
+            selectedMainTab = .live
+            if let sid, let match = sessions.first(where: { $0.id == sid }) {
+                await selectSession(match)
+            } else {
+                await selectSession(nil)
+                await reloadRecentScreenEvents()
+            }
+            requestedLiveFeedSegment = .screen
+            highlightedScreenEventId = eventId
+            scheduleHighlightClear()
+
+        case .liveScratchpad:
+            selectedMainTab = .live
+            await selectSession(nil)
+
+        case .timelineCard(let cardId, let date):
+            selectedMainTab = .timeline
+            selectedTimelineDate = date
+            await reloadActivityCards()
+            highlightedActivityCardId = cardId
+            if let card = activityCards.first(where: { $0.id == cardId }) {
+                await loadEvidence(for: card)
+            }
+            scheduleHighlightClear()
+
+        case .task(let taskId, let bucket):
+            selectedMainTab = .tasks
+            if bucket == .did {
+                let visible = filteredTasks(in: .did).contains { $0.id == taskId }
+                if !visible {
+                    taskDateFilter = .all
+                }
+            }
+            highlightedTaskId = taskId
+            scheduleHighlightClear()
+
+        case .calendarDay(let date):
+            selectedMainTab = .timeline
+            selectedTimelineDate = date
+            await reloadActivityCards()
+        }
+    }
+
+    private func scheduleHighlightClear() {
+        highlightClearTask?.cancel()
+        highlightClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.highlightedTaskId = nil
+                self?.highlightedActivityCardId = nil
+                self?.highlightedTranscriptId = nil
+                self?.highlightedScreenEventId = nil
             }
         }
     }
@@ -981,6 +1245,7 @@ public final class PulseeCoordinator: ObservableObject {
             self.viewedSessionScratchpad = []
             self.viewedSessionNotesMarkdown = ""
             self.searchResults = []
+            self.askMessages = []
             self.streamingNotesMarkdown = ""
             self.databaseSizeBytes = await database.databaseFileSizeBytes()
             self.statusBannerMessage = "Cleared all local logs and transcripts."
@@ -1002,6 +1267,7 @@ public final class PulseeCoordinator: ObservableObject {
     }
 
     public func reloadActivityCards() async {
+        calendarManager.refreshAuthorizationAndEvents(selectedDay: selectedTimelineDate)
         guard let database else { return }
         activityCards = (try? await database.fetchActivityCards(forDay: selectedTimelineDate, limit: 200)) ?? []
     }
@@ -1095,6 +1361,38 @@ public final class PulseeCoordinator: ObservableObject {
                 }
             }
         }
+
+        calendarManager.onImminentMeeting = { [weak self] event in
+            guard let self else { return }
+            guard self.calendarPromptsEnabled,
+                  self.meetingDetectionEnabled,
+                  !self.isAudioCapturing else {
+                return
+            }
+            let snoozeKey = "cal:\(event.id)"
+            let isSnoozed = self.snoozedMeetings[snoozeKey].map { $0 > Date() } ?? false
+            guard !isSnoozed else { return }
+
+            let title = CalendarManager.formattedSessionTitle(for: event)
+            let meeting = DetectedMeeting(
+                providerName: "Calendar",
+                appName: event.calendarTitle,
+                bundleID: "com.apple.iCal",
+                windowTitle: title,
+                detectedAt: Date()
+            )
+            self.currentCalendarEventId = event.id
+            self.detectedMeeting = meeting
+            self.meetingPromptController.show(
+                meeting: meeting,
+                onRecord: { [weak self] in
+                    self?.acceptDetectedMeeting()
+                },
+                onDismiss: { [weak self] in
+                    self?.dismissDetectedMeeting()
+                }
+            )
+        }
     }
 
     private func observeHardwareChanges() {
@@ -1125,6 +1423,14 @@ public final class PulseeCoordinator: ObservableObject {
             }
         }
         .store(in: &cancellables)
+
+        permissionManager.$calendarStatus
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.calendarManager.refreshAuthorizationAndEvents(selectedDay: self.selectedTimelineDate)
+            }
+            .store(in: &cancellables)
     }
 
     private func pushScreenObserverConfig() {

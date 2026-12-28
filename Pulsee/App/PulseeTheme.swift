@@ -85,6 +85,7 @@ public enum PulseeTheme {
         case .live: return brandCoral
         case .timeline: return brandCyan
         case .tasks: return brandIndigo
+        case .ask: return brandViolet
         }
     }
 
@@ -100,6 +101,20 @@ public enum PulseeTheme {
             return cyanEmeraldGradient
         case .tasks:
             return indigoVioletGradient
+        case .ask:
+            return prismaticGradient
+        }
+    }
+
+    public static func sourceAccent(for sourceType: String) -> Color {
+        switch sourceType.lowercased() {
+        case "transcript": return brandCoral
+        case "screen": return brandEmerald
+        case "activity", "card": return brandCyan
+        case "task": return brandIndigo
+        case "scratchpad", "note": return brandAmber
+        case "calendar": return brandViolet
+        default: return slateMuted
         }
     }
 

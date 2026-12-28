@@ -36,6 +36,7 @@ let package = Package(
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("Vision"),
                 .linkedFramework("ApplicationServices"),
+                .linkedFramework("EventKit"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("Accelerate"),
                 .linkedFramework("Metal"),

@@ -53,6 +53,7 @@ targets:
       - sdk: ScreenCaptureKit.framework
       - sdk: Vision.framework
       - sdk: ApplicationServices.framework
+      - sdk: EventKit.framework
       - sdk: IOKit.framework
       - sdk: Accelerate.framework
       - sdk: Metal.framework

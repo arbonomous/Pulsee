@@ -3,6 +3,7 @@ import ApplicationServices
 import AVFoundation
 import Combine
 import CoreGraphics
+import EventKit
 import Foundation
 import ServiceManagement
 
@@ -11,6 +12,7 @@ public enum PermissionKind: String, CaseIterable, Identifiable, Sendable {
     case systemAudio
     case screenRecording
     case accessibility
+    case calendar
 
     public var id: String { rawValue }
 
@@ -20,6 +22,7 @@ public enum PermissionKind: String, CaseIterable, Identifiable, Sendable {
         case .systemAudio: return "System Audio"
         case .screenRecording: return "Screen Recording"
         case .accessibility: return "Accessibility"
+        case .calendar: return "Calendar"
         }
     }
 
@@ -37,6 +40,8 @@ public enum PermissionKind: String, CaseIterable, Identifiable, Sendable {
             return "Used only for event-driven Vision OCR when Accessibility text is unavailable. Images are discarded immediately."
         case .accessibility:
             return "Preferred zero-screenshot path to read active window titles and text locally."
+        case .calendar:
+            return "Reads local macOS Calendar events on-device to show today's schedule, auto-name recordings, and prompt before meetings."
         }
     }
 
@@ -46,6 +51,7 @@ public enum PermissionKind: String, CaseIterable, Identifiable, Sendable {
         case .systemAudio: return "speaker.wave.2.fill"
         case .screenRecording: return "rectangle.dashed.badge.record"
         case .accessibility: return "accessibility"
+        case .calendar: return "calendar"
         }
     }
 }
@@ -81,6 +87,7 @@ public final class PermissionManager: ObservableObject {
     @Published public private(set) var systemAudioStatus: PermissionStatus = .promptOnUse
     @Published public private(set) var screenRecordingStatus: PermissionStatus = .notDetermined
     @Published public private(set) var accessibilityStatus: PermissionStatus = .notDetermined
+    @Published public private(set) var calendarStatus: PermissionStatus = .notDetermined
     @Published public private(set) var launchAtLoginEnabled: Bool = false
     @Published public private(set) var launchAtLoginError: String?
 
@@ -113,6 +120,7 @@ public final class PermissionManager: ObservableObject {
         case .systemAudio: return systemAudioStatus
         case .screenRecording: return screenRecordingStatus
         case .accessibility: return accessibilityStatus
+        case .calendar: return calendarStatus
         }
     }
 
@@ -144,6 +152,31 @@ public final class PermissionManager: ObservableObject {
             }
         } else {
             systemAudioStatus = screenRecordingStatus
+        }
+
+        let ekAuth = EKEventStore.authorizationStatus(for: .event)
+        if #available(macOS 14.0, *) {
+            switch ekAuth {
+            case .fullAccess:
+                calendarStatus = .granted
+            case .denied, .restricted, .writeOnly:
+                calendarStatus = .denied
+            case .notDetermined:
+                calendarStatus = .notDetermined
+            @unknown default:
+                calendarStatus = .notDetermined
+            }
+        } else {
+            switch ekAuth {
+            case .authorized:
+                calendarStatus = .granted
+            case .denied, .restricted:
+                calendarStatus = .denied
+            case .notDetermined:
+                calendarStatus = .notDetermined
+            @unknown default:
+                calendarStatus = .notDetermined
+            }
         }
 
         launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
@@ -204,6 +237,24 @@ public final class PermissionManager: ObservableObject {
                 screenRecordingStatus = granted ? .granted : .denied
                 systemAudioStatus = screenRecordingStatus
             }
+        case .calendar:
+            if #available(macOS 14.0, *) {
+                let store = EKEventStore()
+                let granted = (try? await store.requestFullAccessToEvents()) ?? false
+                calendarStatus = granted ? .granted : .denied
+            } else {
+                let granted = await Self.requestLegacyCalendarAccess()
+                calendarStatus = granted ? .granted : .denied
+            }
+        }
+    }
+
+    nonisolated private static func requestLegacyCalendarAccess() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let store = EKEventStore()
+            store.requestAccess(to: .event) { granted, _ in
+                continuation.resume(returning: granted)
+            }
         }
     }
 
@@ -222,6 +273,8 @@ public final class PermissionManager: ObservableObject {
             urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         case .accessibility:
             urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        case .calendar:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
         }
 
         if let url = URL(string: urlString) {

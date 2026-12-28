@@ -36,6 +36,10 @@
     <string>NSApplication</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Pulsee captures system and meeting audio locally using a Core Audio Process Tap to transcribe remote participants ("Them") completely on-device with no cloud uploads or meeting bots.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Pulsee reads your local macOS Calendar on-device to show today's schedule on your Timeline, auto-name meeting recordings, and prompt before meetings start. No calendar data ever leaves your Mac.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Pulsee reads your local macOS Calendar on-device to show today's schedule on your Timeline, auto-name meeting recordings, and prompt before meetings start. No calendar data ever leaves your Mac.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Pulsee captures your microphone locally to transcribe your voice ("Me") in meetings and voice notes completely on-device.</string>
     <key>NSScreenCaptureUsageDescription</key>

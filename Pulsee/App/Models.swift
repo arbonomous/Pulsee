@@ -119,6 +119,7 @@ public enum MainTab: String, CaseIterable, Identifiable, Sendable {
     case live = "Live / Notes"
     case timeline = "Timeline"
     case tasks = "Tasks"
+    case ask = "Ask Pulsee"
 
     public var id: String { rawValue }
 
@@ -127,6 +128,7 @@ public enum MainTab: String, CaseIterable, Identifiable, Sendable {
         case .live: return "waveform.and.mic"
         case .timeline: return "timeline.selection"
         case .tasks: return "checklist"
+        case .ask: return "sparkles"
         }
     }
 }
@@ -374,9 +376,110 @@ public struct SearchResult: Identifiable, Sendable, Hashable {
         case "scratchpad": return "Scratchpad"
         case "activity": return "Activity"
         case "task": return "Task"
+        case "calendar": return "Calendar"
         default: return sourceType.capitalized
         }
     }
+}
+
+public enum LiveFeedSegmentKind: String, Sendable, Equatable {
+    case transcript
+    case screen
+}
+
+public enum AskTimeScope: String, CaseIterable, Identifiable, Sendable {
+    case today = "Today"
+    case last7Days = "7 Days"
+    case allTime = "All Time"
+
+    public var id: String { rawValue }
+}
+
+public enum AskMessageRole: String, Sendable, Equatable {
+    case user
+    case assistant
+}
+
+public struct MemoryCitation: Identifiable, Sendable, Hashable {
+    public let id: String
+    public let index: Int
+    public let sourceType: String
+    public let sourceId: String
+    public let sessionId: String?
+    public let title: String
+    public let subtitle: String
+    public let excerpt: String
+    public let occurredAt: Date
+
+    public init(
+        index: Int,
+        sourceType: String,
+        sourceId: String,
+        sessionId: String? = nil,
+        title: String,
+        subtitle: String,
+        excerpt: String,
+        occurredAt: Date
+    ) {
+        self.id = "\(sourceType):\(sourceId)"
+        self.index = index
+        self.sourceType = sourceType
+        self.sourceId = sourceId
+        self.sessionId = sessionId
+        self.title = title
+        self.subtitle = subtitle
+        self.excerpt = excerpt
+        self.occurredAt = occurredAt
+    }
+
+    public var sourceDisplayName: String {
+        switch sourceType {
+        case "transcript": return "Transcript"
+        case "screen": return "Screen"
+        case "scratchpad": return "Scratchpad"
+        case "activity": return "Activity"
+        case "task": return "Task"
+        case "calendar": return "Calendar"
+        default: return sourceType.capitalized
+        }
+    }
+}
+
+public struct AskChatMessage: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let role: AskMessageRole
+    public var text: String
+    public var citations: [MemoryCitation]
+    public var usedLLM: Bool
+    public var isStreaming: Bool
+    public let createdAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        role: AskMessageRole,
+        text: String,
+        citations: [MemoryCitation] = [],
+        usedLLM: Bool = false,
+        isStreaming: Bool = false,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.citations = citations
+        self.usedLLM = usedLLM
+        self.isStreaming = isStreaming
+        self.createdAt = createdAt
+    }
+}
+
+public enum SearchNavigationTarget: Sendable, Equatable {
+    case session(sessionId: String, highlightTranscriptId: String?, highlightScratchpadId: String?)
+    case liveScreen(eventId: String, sessionId: String?, occurredAt: Date)
+    case liveScratchpad(noteId: String)
+    case timelineCard(cardId: String, date: Date)
+    case task(taskId: String, bucket: TaskBucket)
+    case calendarDay(date: Date)
 }
 
 // MARK: - Pipeline Transfer Types

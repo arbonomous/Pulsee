@@ -7,6 +7,7 @@ struct MainWindowView: View {
     @EnvironmentObject private var permissionManager: PermissionManager
     @EnvironmentObject private var modelManager: ModelManager
     @EnvironmentObject private var updateManager: UpdateManager
+    @EnvironmentObject private var calendarManager: CalendarManager
     @State private var dismissedUpdateCommit: String?
     @State private var showToolbarScreenPopover = false
     @State private var showSidebarScreenPopover = false
@@ -130,6 +131,12 @@ struct MainWindowView: View {
                             tab: .tasks,
                             badgeCount: openTaskCount > 0 ? openTaskCount : nil,
                             badgeColor: PulseeTheme.brandIndigo
+                        )
+                        let askReplyCount = coordinator.askMessages.filter { $0.role == .assistant }.count
+                        sidebarNavRow(
+                            tab: .ask,
+                            badgeCount: askReplyCount > 0 ? askReplyCount : nil,
+                            badgeColor: PulseeTheme.brandViolet
                         )
                     }
 
@@ -332,6 +339,8 @@ struct MainWindowView: View {
                     TimelineView()
                 case .tasks:
                     TasksBoardView()
+                case .ask:
+                    AskPulseeView()
                 }
             }
         }
@@ -1342,13 +1351,30 @@ private struct LiveAndNotesView: View {
                             } : nil
                         )
                     } else {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 10) {
-                                ForEach(displayedScreenEvents) { event in
-                                    ScreenEventRowView(event: event)
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 10) {
+                                    ForEach(displayedScreenEvents) { event in
+                                        ScreenEventRowView(event: event)
+                                            .id(event.id)
+                                    }
+                                }
+                                .padding(16)
+                            }
+                            .onAppear {
+                                if let targetId = coordinator.highlightedScreenEventId {
+                                    withAnimation {
+                                        proxy.scrollTo(targetId, anchor: .center)
+                                    }
                                 }
                             }
-                            .padding(16)
+                            .onChange(of: coordinator.highlightedScreenEventId) { targetId in
+                                if let targetId {
+                                    withAnimation {
+                                        proxy.scrollTo(targetId, anchor: .center)
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {
@@ -1373,11 +1399,28 @@ private struct LiveAndNotesView: View {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 12) {
                                     ForEach(displayedTranscripts) { chunk in
-                                        TranscriptBubbleRowView(chunk: chunk)
-                                            .id(chunk.id)
+                                        TranscriptBubbleRowView(
+                                            chunk: chunk,
+                                            isHighlighted: coordinator.highlightedTranscriptId == chunk.id
+                                        )
+                                        .id(chunk.id)
                                     }
                                 }
                                 .padding(16)
+                            }
+                            .onAppear {
+                                if let targetId = coordinator.highlightedTranscriptId {
+                                    withAnimation {
+                                        proxy.scrollTo(targetId, anchor: .center)
+                                    }
+                                }
+                            }
+                            .onChange(of: coordinator.highlightedTranscriptId) { targetId in
+                                if let targetId {
+                                    withAnimation {
+                                        proxy.scrollTo(targetId, anchor: .center)
+                                    }
+                                }
                             }
                             .onChange(of: displayedTranscripts.count) { _ in
                                 if !isViewingHistory, let lastId = displayedTranscripts.last?.id {
@@ -1391,6 +1434,18 @@ private struct LiveAndNotesView: View {
                 }
             }
             .frame(minWidth: 360)
+            .onAppear {
+                if let seg = coordinator.requestedLiveFeedSegment {
+                    selectedFeed = (seg == .screen ? .screen : .transcript)
+                    coordinator.requestedLiveFeedSegment = nil
+                }
+            }
+            .onChange(of: coordinator.requestedLiveFeedSegment) { seg in
+                if let seg {
+                    selectedFeed = (seg == .screen ? .screen : .transcript)
+                    coordinator.requestedLiveFeedSegment = nil
+                }
+            }
 
             // Right Pane: Scratchpad + Rendered Rich Markdown Notes
             VStack(alignment: .leading, spacing: 0) {
@@ -1603,6 +1658,7 @@ private struct QuickTagChip: View {
 
 private struct TranscriptBubbleRowView: View {
     let chunk: TranscriptChunk
+    var isHighlighted: Bool = false
 
     private var speakerColor: Color {
         chunk.speaker == .me ? PulseeTheme.speakerMe : PulseeTheme.speakerThem
@@ -1646,7 +1702,12 @@ private struct TranscriptBubbleRowView: View {
             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(speakerColor.opacity(0.24), lineWidth: 1)
+                    .stroke(isHighlighted ? PulseeTheme.brandIndigo : speakerColor.opacity(0.24), lineWidth: isHighlighted ? 2 : 1)
+            )
+            .shadow(
+                color: isHighlighted ? PulseeTheme.brandIndigo.opacity(0.28) : .clear,
+                radius: isHighlighted ? 7 : 0,
+                y: 1
             )
         }
     }
@@ -1727,7 +1788,17 @@ private struct ScreenEventRowView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isHovering ? badgeColor.opacity(0.36) : PulseeTheme.hairline, lineWidth: 1)
+                .stroke(
+                    coordinator.highlightedScreenEventId == event.id
+                        ? PulseeTheme.brandIndigo
+                        : (isHovering ? badgeColor.opacity(0.36) : PulseeTheme.hairline),
+                    lineWidth: coordinator.highlightedScreenEventId == event.id ? 2 : 1
+                )
+        )
+        .shadow(
+            color: coordinator.highlightedScreenEventId == event.id ? PulseeTheme.brandIndigo.opacity(0.28) : .clear,
+            radius: coordinator.highlightedScreenEventId == event.id ? 7 : 0,
+            y: 1
         )
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.12)) {
@@ -1741,6 +1812,8 @@ private struct ScreenEventRowView: View {
 
 private struct TimelineView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
+    @EnvironmentObject private var calendarManager: CalendarManager
+    @EnvironmentObject private var permissionManager: PermissionManager
     @State private var selectedCategoryFilter: ActivityCategory?
 
     private var availableCategories: [(category: ActivityCategory, count: Int)] {
@@ -1828,6 +1901,61 @@ private struct TimelineView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
 
+            // Calendar Schedule Strip / Connect Banner
+            if !calendarManager.isAuthorized {
+                HStack(spacing: 10) {
+                    Image(systemName: "calendar.badge.plus")
+                        .foregroundColor(PulseeTheme.brandViolet)
+                        .font(.subheadline)
+                    Text("Connect macOS Calendar to see meetings & auto-name recordings")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.primary)
+                    Spacer()
+                    Button {
+                        Task {
+                            await permissionManager.requestAccess(for: .calendar)
+                            calendarManager.refreshAuthorizationAndEvents(selectedDay: coordinator.selectedTimelineDate)
+                        }
+                    } label: {
+                        Text("Connect Calendar")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4.5)
+                            .background(PulseeTheme.indigoVioletGradient)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(PulseeTheme.brandViolet.opacity(0.09))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(PulseeTheme.brandViolet.opacity(0.24), lineWidth: 1)
+                )
+                .padding(.horizontal, 18)
+                .padding(.bottom, 10)
+            } else if !calendarManager.selectedDayEvents.isEmpty {
+                let isSelectedDayToday = Calendar.current.isDateInToday(coordinator.selectedTimelineDate)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(calendarManager.selectedDayEvents) { event in
+                            CalendarScheduleCardView(
+                                event: event,
+                                showRecordButton: isSelectedDayToday && !coordinator.isAudioCapturing
+                            ) {
+                                let title = CalendarManager.formattedSessionTitle(for: event)
+                                Task { await coordinator.startAudioCapture(title: title) }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 10)
+                }
+            }
+
             if !coordinator.activityCards.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -1884,22 +2012,120 @@ private struct TimelineView: View {
                     }
                 )
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(filteredCards.enumerated()), id: \.element.id) { idx, card in
-                            TimelineRailEntryView(
-                                card: card,
-                                isLast: idx == filteredCards.count - 1,
-                                nextColor: idx + 1 < filteredCards.count
-                                    ? PulseeTheme.categoryColor(for: filteredCards[idx + 1].category)
-                                    : nil
-                            )
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(filteredCards.enumerated()), id: \.element.id) { idx, card in
+                                TimelineRailEntryView(
+                                    card: card,
+                                    isLast: idx == filteredCards.count - 1,
+                                    nextColor: idx + 1 < filteredCards.count
+                                        ? PulseeTheme.categoryColor(for: filteredCards[idx + 1].category)
+                                        : nil
+                                )
+                                .id(card.id)
+                            }
+                        }
+                        .padding(18)
+                    }
+                    .onAppear {
+                        if let targetId = coordinator.highlightedActivityCardId {
+                            withAnimation {
+                                proxy.scrollTo(targetId, anchor: .center)
+                            }
                         }
                     }
-                    .padding(18)
+                    .onChange(of: coordinator.highlightedActivityCardId) { targetId in
+                        if let targetId {
+                            selectedCategoryFilter = nil
+                            withAnimation {
+                                proxy.scrollTo(targetId, anchor: .center)
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+private struct CalendarScheduleCardView: View {
+    let event: CalendarMeetingEvent
+    let showRecordButton: Bool
+    let onRecord: () -> Void
+
+    var body: some View {
+        let isLive = event.isInProgress()
+        let tint = isLive ? PulseeTheme.brandEmerald : PulseeTheme.brandViolet
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if isLive {
+                    Circle()
+                        .fill(PulseeTheme.brandEmerald)
+                        .frame(width: 6, height: 6)
+                    Text("Now")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(PulseeTheme.brandEmerald)
+                } else {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(PulseeTheme.brandViolet)
+                }
+                Text(event.timeRangeLabel)
+                    .font(.caption2.monospacedDigit().weight(.medium))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if !event.attendeeNames.isEmpty {
+                    HStack(spacing: 2) {
+                        Image(systemName: "person.2.fill")
+                            .font(.system(size: 8.5))
+                        Text("\(event.attendeeNames.count)")
+                            .font(.caption2.monospacedDigit())
+                    }
+                    .foregroundColor(tint)
+                }
+            }
+
+            Text(event.title)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.primary)
+                .lineLimit(1)
+
+            HStack(spacing: 6) {
+                Text(event.calendarTitle)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                if let url = event.videoURL {
+                    Link("Join", destination: url)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(PulseeTheme.brandCyan)
+                }
+                if showRecordButton {
+                    Button(action: onRecord) {
+                        Text("Record")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(PulseeTheme.recordGradient)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .frame(width: 230, alignment: .leading)
+        .background(tint.opacity(isLive ? 0.11 : 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(tint.opacity(isLive ? 0.45 : 0.24), lineWidth: 1)
+        )
     }
 }
 
@@ -2101,9 +2327,34 @@ private struct ActivityCardRowView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(isHovering ? accentColor.opacity(0.38) : accentColor.opacity(0.16), lineWidth: 1)
+                .stroke(
+                    coordinator.highlightedActivityCardId == card.id
+                        ? PulseeTheme.brandIndigo
+                        : (isHovering ? accentColor.opacity(0.38) : accentColor.opacity(0.16)),
+                    lineWidth: coordinator.highlightedActivityCardId == card.id ? 2 : 1
+                )
         )
-        .shadow(color: Color.black.opacity(isHovering ? 0.08 : 0.03), radius: isHovering ? 6 : 2, y: 1.5)
+        .shadow(
+            color: coordinator.highlightedActivityCardId == card.id
+                ? PulseeTheme.brandIndigo.opacity(0.30)
+                : Color.black.opacity(isHovering ? 0.08 : 0.03),
+            radius: coordinator.highlightedActivityCardId == card.id ? 8 : (isHovering ? 6 : 2),
+            y: 1.5
+        )
+        .onAppear {
+            if coordinator.highlightedActivityCardId == card.id {
+                isExpanded = true
+                Task { await coordinator.loadEvidence(for: card) }
+            }
+        }
+        .onChange(of: coordinator.highlightedActivityCardId) { targetId in
+            if targetId == card.id {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isExpanded = true
+                }
+                Task { await coordinator.loadEvidence(for: card) }
+            }
+        }
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.12)) {
                 isHovering = hovering
@@ -2564,9 +2815,20 @@ private struct TaskCardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isHovering ? stripeColor.opacity(0.45) : PulseeTheme.hairline, lineWidth: 1)
+                .stroke(
+                    coordinator.highlightedTaskId == item.id
+                        ? PulseeTheme.brandIndigo
+                        : (isHovering ? stripeColor.opacity(0.45) : PulseeTheme.hairline),
+                    lineWidth: coordinator.highlightedTaskId == item.id ? 2 : 1
+                )
         )
-        .shadow(color: Color.black.opacity(isHovering ? 0.08 : 0.03), radius: isHovering ? 5 : 2, y: 1.5)
+        .shadow(
+            color: coordinator.highlightedTaskId == item.id
+                ? PulseeTheme.brandIndigo.opacity(0.32)
+                : Color.black.opacity(isHovering ? 0.08 : 0.03),
+            radius: coordinator.highlightedTaskId == item.id ? 8 : (isHovering ? 5 : 2),
+            y: 1.5
+        )
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
             if !isEditing {
@@ -2686,22 +2948,469 @@ private struct TaskCardView: View {
     }
 }
 
-// MARK: - FTS5 Search Results
+// MARK: - Tab 4: Ask Pulsee (Local Memory Chat)
+
+private struct AskPulseeView: View {
+    @EnvironmentObject private var coordinator: PulseeCoordinator
+    @EnvironmentObject private var modelManager: ModelManager
+
+    private let starters: [(title: String, prompt: String, icon: String, color: Color)] = [
+        ("Daily Recap", "Summarize my day so far", "sparkles", PulseeTheme.brandIndigo),
+        ("Slack Standup", "Draft my Slack standup from today", "text.bubble.fill", PulseeTheme.brandEmerald),
+        ("Call Follow-Ups", "What follow-ups came from my calls?", "mic.fill", PulseeTheme.brandCoral),
+        ("Apps & Emails", "What emails & apps did I spend time on?", "macwindow", PulseeTheme.brandCyan)
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack(spacing: 10) {
+                VibrantIconBadge(
+                    systemImage: "sparkles",
+                    gradient: PulseeTheme.prismaticGradient,
+                    size: 28
+                )
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Ask Pulsee")
+                        .font(.headline)
+                    Text(modelManager.areSelectedModelsReady ? "Grounded local AI · 100% private" : "Instant local memory search")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    Text("Scope:")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .fixedSize()
+                    Picker("Time Scope", selection: $coordinator.askTimeScope) {
+                        ForEach(AskTimeScope.allCases) { scope in
+                            Text(scope.rawValue).tag(scope)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 210)
+                }
+
+                Button("New Chat") {
+                    coordinator.clearAskChat()
+                }
+                .controlSize(.small)
+                .disabled(coordinator.askMessages.isEmpty && !coordinator.isAskingPulsee)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+
+            Divider()
+                .opacity(0.6)
+
+            // Message List or Welcome Starters
+            if coordinator.askMessages.isEmpty {
+                ScrollView {
+                    VStack(spacing: 22) {
+                        VStack(spacing: 10) {
+                            VibrantIconBadge(
+                                systemImage: "sparkles",
+                                gradient: PulseeTheme.prismaticGradient,
+                                size: 54
+                            )
+                            .shadow(color: PulseeTheme.brandViolet.opacity(0.28), radius: 10, y: 4)
+
+                            Text("Ask anything about your day")
+                                .font(.title2.bold())
+
+                            Text("Search transcripts, emails, screen context, tasks, and Calendar events entirely on your Mac — every answer links right back to its source.")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 460)
+                        }
+                        .padding(.top, 26)
+
+                        LazyVGrid(
+                            columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                            spacing: 12
+                        ) {
+                            ForEach(starters, id: \.title) { starter in
+                                AskStarterCardButton(
+                                    title: starter.title,
+                                    prompt: starter.prompt,
+                                    systemImage: starter.icon,
+                                    accentColor: starter.color
+                                ) {
+                                    coordinator.sendAskPrompt(starter.prompt)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: 580)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            ForEach(coordinator.askMessages) { message in
+                                AskMessageRowView(message: message)
+                                    .id(message.id)
+                            }
+                        }
+                        .padding(18)
+                        .frame(maxWidth: 820, alignment: .leading)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .onChange(of: coordinator.askMessages.count) { _ in
+                        if let lastId = coordinator.askMessages.last?.id {
+                            withAnimation {
+                                proxy.scrollTo(lastId, anchor: .bottom)
+                            }
+                        }
+                    }
+                    .onChange(of: coordinator.askMessages.last?.text.count ?? 0) { _ in
+                        if let lastId = coordinator.askMessages.last?.id {
+                            proxy.scrollTo(lastId, anchor: .bottom)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+                .opacity(0.6)
+
+            // Bottom Composer
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.subheadline)
+                        .foregroundColor(PulseeTheme.brandViolet)
+                    TextField("Ask about a call, email, task, or project… (⌘K anytime)", text: $coordinator.askDraft)
+                        .textFieldStyle(.plain)
+                        .onSubmit {
+                            coordinator.sendAskPrompt()
+                        }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8.5)
+                .background(PulseeTheme.elevatedSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(PulseeTheme.brandViolet.opacity(0.30), lineWidth: 1)
+                )
+
+                let canSend = !coordinator.askDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !coordinator.isAskingPulsee
+                Button {
+                    coordinator.sendAskPrompt()
+                } label: {
+                    HStack(spacing: 5) {
+                        if coordinator.isAskingPulsee {
+                            ProgressView()
+                                .scaleEffect(0.55)
+                                .frame(width: 12, height: 12)
+                            Text("Thinking")
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                            Text("Ask")
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(canSend ? .white : .secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background {
+                        if canSend {
+                            PulseeTheme.prismaticGradient
+                        } else {
+                            PulseeTheme.subtleFill
+                        }
+                    }
+                    .clipShape(Capsule())
+                    .shadow(color: canSend ? PulseeTheme.brandViolet.opacity(0.28) : .clear, radius: 4, y: 1.5)
+                    .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .background(PulseeTheme.cardSurface.opacity(0.55))
+        }
+    }
+}
+
+private struct AskStarterCardButton: View {
+    let title: String
+    let prompt: String
+    let systemImage: String
+    let accentColor: Color
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(accentColor.opacity(0.16))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: systemImage)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(accentColor)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                    Text(prompt)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(accentColor.opacity(isHovering ? 0.11 : 0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(accentColor.opacity(isHovering ? 0.45 : 0.22), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
+    }
+}
+
+private struct AskMessageRowView: View {
+    @EnvironmentObject private var coordinator: PulseeCoordinator
+    let message: AskChatMessage
+
+    var body: some View {
+        if message.role == .user {
+            HStack {
+                Spacer(minLength: 60)
+                Text(message.text)
+                    .font(.callout.weight(.medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(PulseeTheme.indigoVioletGradient)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .shadow(color: PulseeTheme.brandIndigo.opacity(0.20), radius: 3, y: 1)
+            }
+        } else {
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(PulseeTheme.prismaticGradient)
+                    .frame(width: 4)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    // Header row: engine badge + streaming indicator
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(PulseeTheme.brandViolet)
+                        Text("Pulsee")
+                            .font(.caption.weight(.bold))
+                        let engineColor = message.usedLLM ? PulseeTheme.brandViolet : PulseeTheme.brandCyan
+                        Text(message.isStreaming ? "Thinking locally…" : (message.usedLLM ? "Local LLM" : "Instant Search"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(engineColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(engineColor.opacity(0.14))
+                            .clipShape(Capsule())
+                        Spacer()
+                        Text(message.createdAt, style: .time)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+
+                    // Body Markdown
+                    if message.text.isEmpty && message.isStreaming {
+                        HStack(spacing: 8) {
+                            ProgressView().scaleEffect(0.6)
+                            Text("Searching your local memory…")
+                                .font(.callout)
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        RenderedMarkdownNotesView(markdown: message.text)
+                    }
+
+                    // Clickable Citations Strip
+                    if !message.citations.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("SOURCES")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .tracking(0.5)
+                                .foregroundColor(.secondary)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(message.citations) { citation in
+                                        let color = PulseeTheme.sourceAccent(for: citation.sourceType)
+                                        Button {
+                                            coordinator.openCitation(citation)
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Text("[\(citation.index)]")
+                                                    .font(.caption2.monospacedDigit().weight(.bold))
+                                                Text(citation.subtitle.isEmpty ? citation.title : citation.subtitle)
+                                                    .font(.caption2.weight(.medium))
+                                                    .lineLimit(1)
+                                            }
+                                            .foregroundColor(color)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3.5)
+                                            .background(color.opacity(0.12))
+                                            .clipShape(Capsule())
+                                            .overlay(
+                                                Capsule()
+                                                    .stroke(color.opacity(0.28), lineWidth: 0.75)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("\(citation.sourceDisplayName): \(citation.title)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Action Footer
+                    if !message.isStreaming && !message.text.isEmpty {
+                        Divider()
+                            .opacity(0.5)
+                        HStack(spacing: 8) {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(message.text, forType: .string)
+                                coordinator.statusBannerMessage = "Copied Ask Pulsee answer to clipboard."
+                            } label: {
+                                Label("Copy", systemImage: "doc.on.doc")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Button {
+                                coordinator.saveScratchpadNote(message.text)
+                                coordinator.statusBannerMessage = "Saved Ask Pulsee answer to Scratchpad."
+                            } label: {
+                                Label("Save to Scratchpad", systemImage: "square.and.pencil")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Button {
+                                coordinator.createTaskFromAskAnswer(message)
+                            } label: {
+                                Label("+ Add as Task", systemImage: "checklist")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(PulseeTheme.brandIndigo)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Spacer()
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .background(PulseeTheme.elevatedSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(PulseeTheme.hairline, lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.04), radius: 3, y: 1.5)
+        }
+    }
+}
+
+// MARK: - FTS5 Clickable Search Results
 
 private struct SearchResultsListView: View {
     @EnvironmentObject private var coordinator: PulseeCoordinator
+    @State private var selectedSourceFilter: String?
+
+    private let sourceOrder = ["transcript", "screen", "activity", "scratchpad", "task"]
+
+    private var sourceCounts: [(type: String, label: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for result in coordinator.searchResults {
+            counts[result.sourceType, default: 0] += 1
+        }
+        return sourceOrder.compactMap { key in
+            guard let count = counts[key], count > 0 else { return nil }
+            let sample = coordinator.searchResults.first { $0.sourceType == key }
+            return (type: key, label: sample?.sourceDisplayName ?? key.capitalized, count: count)
+        }
+    }
+
+    private var filteredResults: [SearchResult] {
+        guard let selected = selectedSourceFilter,
+              coordinator.searchResults.contains(where: { $0.sourceType == selected }) else {
+            return coordinator.searchResults
+        }
+        return coordinator.searchResults.filter { $0.sourceType == selected }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // Header with Ask Pulsee Bridge CTA
             HStack(spacing: 10) {
                 VibrantIconBadge(
                     systemImage: "magnifyingglass",
                     gradient: PulseeTheme.indigoVioletGradient,
                     size: 26
                 )
-                Text("Search Results (\(coordinator.searchResults.count))")
+                Text("Search Results (\(filteredResults.count))")
                     .font(.headline)
+
                 Spacer()
+
+                let trimmedQuery = coordinator.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedQuery.isEmpty {
+                    Button {
+                        coordinator.openAskPulsee(prefill: trimmedQuery, autoSend: true)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.caption.weight(.semibold))
+                            Text("Ask Pulsee about \"\(String(trimmedQuery.prefix(26)))\(trimmedQuery.count > 26 ? "…" : "")\" →")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                        .background(PulseeTheme.prismaticGradient)
+                        .clipShape(Capsule())
+                        .shadow(color: PulseeTheme.brandViolet.opacity(0.25), radius: 3, y: 1)
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 Button("Clear") {
                     coordinator.searchQuery = ""
                 }
@@ -2710,55 +3419,156 @@ private struct SearchResultsListView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
 
+            // Source Filter Chips
+            if !coordinator.searchResults.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        SearchFilterChip(
+                            title: "All",
+                            count: coordinator.searchResults.count,
+                            color: PulseeTheme.brandIndigo,
+                            isSelected: selectedSourceFilter == nil
+                        ) {
+                            selectedSourceFilter = nil
+                        }
+
+                        ForEach(sourceCounts, id: \.type) { entry in
+                            SearchFilterChip(
+                                title: entry.label,
+                                count: entry.count,
+                                color: PulseeTheme.sourceAccent(for: entry.type),
+                                isSelected: selectedSourceFilter == entry.type
+                            ) {
+                                selectedSourceFilter = (selectedSourceFilter == entry.type) ? nil : entry.type
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 10)
+                }
+            }
+
             Divider()
                 .opacity(0.6)
 
-            if coordinator.searchResults.isEmpty {
+            if filteredResults.isEmpty {
                 EmptyStateView(
                     systemImage: "magnifyingglass",
                     title: "No matches found",
-                    message: "Try another keyword across transcripts, screen OCR, scratchpad notes, activity cards, or tasks.",
-                    gradient: PulseeTheme.indigoVioletGradient
+                    message: "Try another keyword or ask Pulsee directly for a broader summary.",
+                    gradient: PulseeTheme.indigoVioletGradient,
+                    actionTitle: "Ask Pulsee Instead",
+                    actionIcon: "sparkles",
+                    action: {
+                        coordinator.openAskPulsee(prefill: coordinator.searchQuery, autoSend: true)
+                    }
                 )
             } else {
-                List(coordinator.searchResults) { result in
-                    let chipColor = resultAccent(for: result.sourceDisplayName)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(result.sourceDisplayName)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundColor(chipColor)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(chipColor.opacity(0.14))
-                                .clipShape(Capsule())
-                            Text(result.title)
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Text(result.speakerOrApp)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Text(result.occurredAt, style: .date)
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(filteredResults) { result in
+                            SearchResultCardButton(result: result) {
+                                coordinator.openSearchResult(result)
+                            }
                         }
-                        Text(result.snippet)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .textSelection(.enabled)
                     }
-                    .padding(.vertical, 4)
+                    .padding(18)
                 }
             }
         }
     }
+}
 
-    private func resultAccent(for sourceName: String) -> Color {
-        let lower = sourceName.lowercased()
-        if lower.contains("transcript") { return PulseeTheme.brandCoral }
-        if lower.contains("screen") { return PulseeTheme.brandEmerald }
-        if lower.contains("card") || lower.contains("activity") { return PulseeTheme.brandCyan }
-        if lower.contains("task") { return PulseeTheme.brandIndigo }
-        return PulseeTheme.brandViolet
+private struct SearchFilterChip: View {
+    let title: String
+    let count: Int
+    let color: Color
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                Text("· \(count)")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .opacity(isSelected ? 0.92 : 0.78)
+            }
+            .foregroundColor(isSelected ? .white : color)
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 4)
+            .background(isSelected ? color : color.opacity(0.12))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(isSelected ? Color.clear : color.opacity(0.28), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct SearchResultCardButton: View {
+    let result: SearchResult
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        let chipColor = PulseeTheme.sourceAccent(for: result.sourceType)
+        Button(action: action) {
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(chipColor)
+                    .frame(width: 4)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 7) {
+                        Text(result.sourceDisplayName)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(chipColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(chipColor.opacity(0.14))
+                            .clipShape(Capsule())
+                        Text(result.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(result.speakerOrApp)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(result.occurredAt, style: .date)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(.secondary)
+                        Text("Jump →")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(chipColor)
+                            .opacity(isHovering ? 1.0 : 0.0)
+                    }
+                    Text(result.snippet)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                }
+                .padding(12)
+            }
+            .background(PulseeTheme.cardSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(isHovering ? chipColor.opacity(0.45) : PulseeTheme.hairline, lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(isHovering ? 0.07 : 0.02), radius: isHovering ? 5 : 2, y: 1.5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
     }
 }
