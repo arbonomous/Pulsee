@@ -167,15 +167,12 @@ public final class PermissionManager: ObservableObject {
                 calendarStatus = .notDetermined
             }
         } else {
-            switch ekAuth {
-            case .authorized:
+            if ekAuth == .authorized {
                 calendarStatus = .granted
-            case .denied, .restricted:
+            } else if ekAuth == .notDetermined {
+                calendarStatus = .notDetermined
+            } else {
                 calendarStatus = .denied
-            case .notDetermined:
-                calendarStatus = .notDetermined
-            @unknown default:
-                calendarStatus = .notDetermined
             }
         }
 

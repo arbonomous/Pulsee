@@ -64,7 +64,7 @@ public struct CalendarMeetingEvent: Identifiable, Sendable, Hashable {
 /// Never prompts for permission automatically — only reads events once authorized.
 @MainActor
 public final class CalendarManager: ObservableObject {
-    private static let supportedVideoHosts = [
+    nonisolated private static let supportedVideoHosts = [
         "zoom.us",
         "meet.google.com",
         "teams.microsoft.com",
